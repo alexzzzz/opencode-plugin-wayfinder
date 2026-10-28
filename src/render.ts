@@ -166,6 +166,22 @@ export class Frame {
     this.text(x + 2, y, clip(title, Math.max(0, w - 4)));
   }
 
+  /** Blanks a row so chrome drawn later is not pierced by scrolled content. */
+  blankRow(y: number) {
+    if (y < 0 || y >= this.height) return;
+    for (let x = 0; x < this.width; x++) this.put(x, y, ' ');
+  }
+
+  /** Copies another frame in at an offset, clipping at the edges. */
+  blit(source: Frame, dx: number, dy: number) {
+    for (let y = 0; y < source.height; y++) {
+      for (let x = 0; x < source.width; x++) {
+        const ch = source.cells[y]?.[x];
+        if (ch !== undefined) this.put(dx + x, dy + y, ch);
+      }
+    }
+  }
+
   render(): string {
     return this.cells.map((row) => row.join("").replace(/\s+$/, "")).join("\n");
   }
@@ -295,6 +311,9 @@ export function renderOverview(tickets: Ticket[], options: ViewOptions): string 
     frame.put(node.x + dx, node.y + dy, statusGlyph(ticket, frontier, ticket.id === options.selected));
   }
 
+  frame.blankRow(0);
+  frame.blankRow(options.height - 2);
+  frame.blankRow(options.height - 1);
   header(frame, options.title, tickets, frontier, "overview");
   footer(frame, "enter open  f detail  ↑↓←→ move  r refresh  q close");
   if (layout.warnings.length) {
@@ -337,76 +356,86 @@ export function renderDetail(tickets: Ticket[], options: ViewOptions): string {
   const byId = new Map(tickets.map((t) => [t.id, t]));
   const ticket = byId.get(focus.id)!;
 
-  const gap = options.width >= 110 ? 6 : 4;
-  const boxW = Math.max(18, Math.min(42, Math.floor((options.width - gap * 2 - 1) / 3)));
-  const titleW = boxW - 4;
-  // A short panel gets short blocks: one title line and no meta row, so two
-  // neighbours fit where a five-row block would allow only one.
   const compact = options.height < 18;
   const boxH = compact ? 3 : 5;
   const titleLines = compact ? 1 : 2;
-  const leftX = 0;
-  const midX = boxW + gap;
-  const rightX = midX + boxW + gap;
-  const top = compact ? 1 : 2;
+  const boxW = Math.max(24, Math.min(34, Math.floor(options.width / 3) - 4));
+  const titleW = boxW - 4;
+  const gap = 4;
+  const top = 1;
   const rowStep = boxH + 1;
-  const room = Math.max(1, Math.floor((options.height - top - 2) / rowStep));
-  const portRow = top + 1;
 
   const blockers = ticket.blockedBy.filter((id) => byId.has(id));
   const blocked = tickets.filter((t) => t.blockedBy.includes(ticket.id)).map((t) => t.id);
-  const blockerRows = blockers.slice(0, room).map((_, index) => top + index * rowStep + 1);
-  const blockedRows = blocked.slice(0, room).map((_, index) => top + index * rowStep + 1);
+  const rows = Math.max(1, blockers.length, blocked.length);
+
+  const leftX = 0;
+  const midX = boxW + gap;
+  const rightX = midX + boxW + gap;
+
+  // The neighbourhood is drawn at its natural size and then placed into the
+  // viewport, so a list longer than the panel is reachable by panning instead of
+  // being cut behind a "+N more".
+  const content = new Frame(rightX + boxW, top + rows * rowStep + 1);
+  const portRow = top + 1;
+  const rowOf = (index: number) => top + index * rowStep + 1;
+  const blockerRows = blockers.map((_, index) => rowOf(index));
+  const blockedRows = blocked.map((_, index) => rowOf(index));
 
   // Connectors first, boxes after. Both stop on the border column, and the border
   // is drawn with the merging line writer, so the frame turns into ├ and ┤ where an
   // edge lands instead of leaving a gap next to it.
   if (blockerRows.length === 1 && blockerRows[0] === portRow) {
-    frame.hLine(leftX + boxW - 1, midX, portRow);
+    content.hLine(leftX + boxW - 1, midX, portRow);
   } else if (blockerRows.length) {
     const busX = leftX + boxW + Math.floor(gap / 2);
-    frame.vLine(Math.min(portRow, ...blockerRows), Math.max(portRow, ...blockerRows), busX);
-    for (const row of blockerRows) frame.hLine(leftX + boxW - 1, busX, row);
-    frame.hLine(busX, midX, portRow);
+    content.vLine(Math.min(portRow, ...blockerRows), Math.max(portRow, ...blockerRows), busX);
+    for (const row of blockerRows) content.hLine(leftX + boxW - 1, busX, row);
+    content.hLine(busX, midX, portRow);
   }
 
   if (blockedRows.length === 1 && blockedRows[0] === portRow) {
-    frame.hLine(midX + boxW - 1, rightX, portRow);
+    content.hLine(midX + boxW - 1, rightX, portRow);
   } else if (blockedRows.length) {
     const busX = midX + boxW + Math.floor(gap / 2);
-    frame.vLine(Math.min(portRow, ...blockedRows), Math.max(portRow, ...blockedRows), busX);
-    frame.hLine(midX + boxW - 1, busX, portRow);
-    for (const row of blockedRows) frame.hLine(busX, rightX, row);
+    content.vLine(Math.min(portRow, ...blockedRows), Math.max(portRow, ...blockedRows), busX);
+    content.hLine(midX + boxW - 1, busX, portRow);
+    for (const row of blockedRows) content.hLine(busX, rightX, row);
   }
 
   const drawBox = (entry: Ticket, x: number, y: number, selected: boolean) => {
-    frame.rect(x, y, boxW, boxH, selected);
+    content.rect(x, y, boxW, boxH, selected);
     const mark = statusGlyph(entry, frontier, selected);
     const lines = wrapTitle(`${mark} ${typeLetter(entry)} ${entry.title}`, titleW, titleLines);
-    lines.forEach((line, index) => frame.text(x + 2, y + 1 + index, line));
+    lines.forEach((line, index) => content.text(x + 2, y + 1 + index, line));
     if (boxH > 3) {
       const who = entry.assignee ? ` @${entry.assignee}` : "";
-      frame.text(x + 2, y + boxH - 2, clip(`${entry.id.replace(/^gh:/, "#")} ${entry.type}${who}`, titleW));
+      content.text(x + 2, y + boxH - 2, clip(`${entry.id.replace(/^gh:/, "#")} ${entry.type}${who}`, titleW));
     }
   };
 
-  blockers.slice(0, room).forEach((id, index) => {
+  blockers.forEach((id, index) => {
     const entry = byId.get(id);
     if (entry) drawBox(entry, leftX, top + index * rowStep, false);
   });
-  blocked.slice(0, room).forEach((id, index) => {
+  blocked.forEach((id, index) => {
     const entry = byId.get(id);
     if (entry) drawBox(entry, rightX, top + index * rowStep, false);
   });
   drawBox(ticket, midX, top, true);
 
-  if (blockers.length > room) frame.text(leftX + 1, top + room * rowStep, `+${blockers.length - room} more`);
-  if (blocked.length > room) frame.text(rightX + 1, top + room * rowStep, `+${blocked.length - room} more`);
+  const spareX = Math.max(0, options.width - content.width);
+  const dx = Math.min(Math.max(Math.floor(spareX / 2) + (options.panX ?? 0), 3 - content.width), options.width - 3);
+  const dy = Math.min(Math.max(top + (options.panY ?? 0), 3 - content.height + 2), options.height - 4);
+  frame.blit(content, dx, dy);
 
+  frame.blankRow(0);
+  frame.blankRow(options.height - 2);
+  frame.blankRow(options.height - 1);
   const meta = `${ticket.id}  ${ticket.type}  ${ticket.status}${ticket.assignee ? `  @${ticket.assignee}` : ""}  ${blockers.length} blocked by · ${blocked.length} blocking`;
   frame.text(1, options.height - 2, clip(meta, options.width - 2));
 
   header(frame, options.title, tickets, frontier, "detail");
-  footer(frame, "enter open  f overview  tab next  q close");
+  footer(frame, "drag pans  enter open  f overview  tab next  q close");
   return frame.render();
 }

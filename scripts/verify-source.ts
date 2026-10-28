@@ -23,3 +23,5 @@ console.log("\n=== overview ===");
 console.log(renderOverview(graph.tickets, options));
 console.log("\n=== detail ===");
 console.log(renderDetail(graph.tickets, options));
+console.log("\n=== detail panned down 6 ===");
+console.log(renderDetail(graph.tickets, { ...options, panY: -6 }));

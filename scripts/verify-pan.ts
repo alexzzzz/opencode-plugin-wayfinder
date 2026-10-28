@@ -4,7 +4,7 @@
  * - the grab and drag maths behind the mouse handlers.
  */
 
-import { renderOverview } from "../src/render.ts";
+import { renderDetail, renderOverview } from "../src/render.ts";
 import { frontierOf, type Ticket } from "../src/layout.ts";
 import { NO_PAN, beginGrab, dragTo, scrollPan } from "../src/pan.ts";
 
@@ -40,6 +40,10 @@ check(`drag down by 2 gives pan.y 2 (got ${dragged.y})`, dragged.y === 2);
 
 const second = dragTo(beginGrab(dragged, 10, 10), 5, 12);
 check(`a second grab is relative to the current pan (got ${second.x},${second.y})`, second.x === 5 && second.y === 4);
+
+const detail = renderDetail(tickets, { ...options, selected: "t5" });
+const detailPanned = renderDetail(tickets, { ...options, selected: "t5", panX: 9 });
+check("detail responds to panning", detail !== detailPanned);
 
 const scrolled = scrollPan(NO_PAN, 3);
 check(`wheel down moves the view down 6 rows (got ${scrolled.y})`, scrolled.y === 6);
