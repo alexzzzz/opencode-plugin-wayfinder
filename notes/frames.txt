@@ -1,0 +1,137 @@
+
+=== overview · panel 80x30 ===
+ wayfinder map · opencode-plugin-wayfinder                ●5 ◐1 ○29 ×5 overview
+
+×          ●          ○          ○          ○          ○          ○
+
+×───┼      ×  ┼───────○          ○          ○          ○
+    │         │
+●   ┼──────▣──┼┼──┼───○          ○          ○
+               │  │
+×          ×   │  │   ○          ○          ○
+               │  │
+●          ●   │  │   ○          ○          ○
+               │  │
+           ●   │  ┼───○          ○          ○
+               │
+               │      ○          ○          ○
+               │
+               ┼──────○          ○
+
+                                 ○
+
+                                 ○
+
+                                 ○
+
+
+
+
+
+
+ enter open  f detail  ↑↓←→ move  r refresh  q close
+
+=== overview · fullscreen 150x45 ===
+ wayfinder map · opencode-plugin-wayfinder                                                    ● 5 ready  ◐ 1 claimed  ○ 29 blocked  × 5 done overview
+
+×          ●          ○          ○          ○          ○          ○
+
+×───┼      ×  ┼───────○          ○          ○          ○
+    │         │
+●   ┼──────▣──┼┼──┼───○          ○          ○
+               │  │
+×          ×   │  │   ○          ○          ○
+               │  │
+●          ●   │  │   ○          ○          ○
+               │  │
+           ●   │  ┼───○          ○          ○
+               │
+               │      ○          ○          ○
+               │
+               ┼──────○          ○
+
+                                 ○
+
+                                 ○
+
+                                 ○
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ enter open  f detail  ↑↓←→ move  r refresh  q close
+
+=== detail · panel 80x30 ===
+ wayfinder map · opencode-plugin-wayfinder                  ●5 ◐1 ○29 ×5 detail
+
+╭─× R Terminal rend…─╮       ╔═▣ P Graph layout …═╗       ╭─○ G Node contents…─╮
+│ t002               │──────▶║ t006 · prototype   ║───┼──▶│ t012               │
+╰────────────────────╯       ╚════════════════════╝   │   ╰────────────────────╯
+                                                      │
+                                                      │   ╭─○ P Overview glyp…─╮
+                                                      ├──▶│ t013               │
+                                                      │   ╰────────────────────╯
+                                                      │
+                                                      │   ╭─○ P Edge lanes an…─╮
+                                                      ├──▶│ t014               │
+                                                      │   ╰────────────────────╯
+                                                      │
+                                                      │   ╭─○ P Detail neighb…─╮
+                                                      ├──▶│ t015               │
+                                                          ╰────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+ t006  prototype  open  @alexzzzz
+ enter open  f overview  tab next  q close
+
+=== detail · narrow 62x24 ===
+ wayfinder map · opencode-plugin-wayfind… ●5 ◐1 ○29 ×5 detail
+
+╭─× R Termina…─╮       ╔═▣ P Graph l…═╗       ╭─○ G Node co…─╮
+│ t002         │──────▶║ t006 · prot… ║───┼──▶│ t012         │
+╰──────────────╯       ╚══════════════╝   │   ╰──────────────╯
+                                          │
+                                          │   ╭─○ P Overvie…─╮
+                                          ├──▶│ t013         │
+                                          │   ╰──────────────╯
+                                          │
+                                          │   ╭─○ P Edge la…─╮
+                                          ├──▶│ t014         │
+                                          │   ╰──────────────╯
+                                          │
+                                          │   ╭─○ P Detail …─╮
+                                          ├──▶│ t015         │
+                                              ╰──────────────╯
+
+
+
+
+
+ t006  prototype  open  @alexzzzz
+ enter open  f overview  tab next  q close
