@@ -18,7 +18,7 @@ console.log(`tickets:   ${graph.tickets.length}  frontier: ${[...frontier].join(
 console.log(`decisions: ${graph.decisions.length}  fog: ${graph.fog.length}  out of scope: ${graph.outOfScope.length}`);
 console.log(`warnings:  ${graph.warnings.join("; ") || "(none)"}`);
 
-const options = { width: 96, height: 30, title: graph.title, selected };
+const options = { width: 113, height: 32, title: graph.title, selected };
 console.log("\n=== overview ===");
 console.log(renderOverview(graph.tickets, options));
 console.log("\n=== detail ===");

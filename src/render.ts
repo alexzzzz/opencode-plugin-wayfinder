@@ -62,37 +62,65 @@ const GLYPH: Record<number, string> = {
 
 export class Frame {
   readonly cells: string[][];
+  /** Direction bits per cell, kept apart from the glyph so a single-direction end
+   *  is not mistaken for a two-direction interior cell when it is merged again. */
+  private readonly masks: number[][];
 
   constructor(
     readonly width: number,
     readonly height: number,
   ) {
     this.cells = Array.from({ length: height }, () => Array.from({ length: width }, () => " "));
+    this.masks = Array.from({ length: height }, () => Array.from({ length: width }, () => 0));
   }
 
   put(x: number, y: number, ch: string) {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
     this.cells[y][x] = ch;
+    this.masks[y][x] = BITS[ch] ?? 0;
+  }
+
+  /** Adds direction bits to a cell; the glyph follows the merged mask. */
+  add(x: number, y: number, bits: number) {
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
+    const next = this.masks[y][x]! | bits;
+    this.masks[y][x] = next;
+    this.cells[y][x] = GLYPH[next] ?? this.cells[y][x];
   }
 
   /** Draws a line glyph, merging with whatever line was already in the cell. */
   line(x: number, y: number, ch: string) {
-    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
-    const incoming = BITS[ch];
-    if (incoming === undefined) {
-      this.cells[y][x] = ch;
+    const bits = BITS[ch];
+    if (bits === undefined) {
+      this.put(x, y, ch);
       return;
     }
-    const existing = BITS[this.cells[y][x]] ?? 0;
-    this.cells[y][x] = GLYPH[existing | incoming] ?? ch;
+    this.add(x, y, bits);
+  }
+
+  /** Horizontal run; the end cells get one direction, the middle cells both. */
+  hRun(x1: number, x2: number, y: number) {
+    const from = Math.min(x1, x2);
+    const to = Math.max(x1, x2);
+    for (let x = from; x <= to; x++) {
+      this.add(x, y, (x > from ? W : 0) | (x < to ? E : 0));
+    }
+  }
+
+  vRun(y1: number, y2: number, x: number) {
+    const from = Math.min(y1, y2);
+    const to = Math.max(y1, y2);
+    for (let y = from; y <= to; y++) {
+      this.add(x, y, (y > from ? N : 0) | (y < to ? S : 0));
+    }
   }
 
   hLine(x1: number, x2: number, y: number) {
-    for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) this.line(x, y, "─");
+    this.hRun(x1, x2, y);
   }
 
   vLine(y1: number, y2: number, x: number) {
-    for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) this.line(x, y, "│");
+    this.vRun(y1, y2, x);
   }
 
   text(x: number, y: number, value: string, max = this.width - x) {
@@ -106,23 +134,29 @@ export class Frame {
 
   rect(x: number, y: number, w: number, h: number, selected = false) {
     if (w < 2 || h < 2) return;
-    const corners = selected
-      ? { tl: "╔", tr: "╗", bl: "╚", br: "╝", h: "═", v: "║" }
-      : { tl: "╭", tr: "╮", bl: "╰", br: "╯", h: "─", v: "│" };
-    this.put(x, y, corners.tl);
-    this.put(x + w - 1, y, corners.tr);
-    this.put(x, y + h - 1, corners.bl);
-    this.put(x + w - 1, y + h - 1, corners.br);
-    for (let i = 1; i < w - 1; i++) {
-      this.put(x + i, y, corners.h);
-      this.put(x + i, y + h - 1, corners.h);
-    }
-    for (let i = 1; i < h - 1; i++) {
-      this.put(x, y + i, corners.v);
-      this.put(x + w - 1, y + i, corners.v);
-    }
     for (let row = y + 1; row < y + h - 1; row++) {
       for (let column = x + 1; column < x + w - 1; column++) this.put(column, row, " ");
+    }
+    // Borders are drawn as line runs so a connector that already reached the edge
+    // turns the frame into ├ or ┤ instead of stopping beside it.
+    this.hRun(x, x + w - 1, y);
+    this.hRun(x, x + w - 1, y + h - 1);
+    this.vRun(y, y + h - 1, x);
+    this.vRun(y, y + h - 1, x + w - 1);
+    if (!selected) return;
+    const DOUBLE: Record<string, string> = { "─": "═", "│": "║", "╭": "╔", "╮": "╗", "╰": "╚", "╯": "╝" };
+    const remap = (column: number, row: number) => {
+      const glyph = this.cells[row]?.[column];
+      const doubled = glyph ? DOUBLE[glyph] : undefined;
+      if (doubled) this.put(column, row, doubled);
+    };
+    for (let i = 0; i < w; i++) {
+      remap(x + i, y);
+      remap(x + i, y + h - 1);
+    }
+    for (let i = 0; i < h; i++) {
+      remap(x, y + i);
+      remap(x + w - 1, y + i);
     }
   }
 
@@ -244,6 +278,32 @@ export function renderOverview(tickets: Ticket[], options: ViewOptions): string 
   return frame.render();
 }
 
+function wrapAll(text: string, width: number): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let line = "";
+  for (const word of words) {
+    const next = line ? `${line} ${word}` : word;
+    if (next.length <= width) line = next;
+    else {
+      if (line) lines.push(line);
+      line = word;
+    }
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : [""];
+}
+
+/** Titles wrap instead of truncating: a wayfinder ticket is read by its name. */
+function wrapTitle(text: string, width: number, maxLines: number): string[] {
+  const lines = wrapAll(text, width);
+  if (lines.length <= maxLines) return lines;
+  const kept = lines.slice(0, maxLines);
+  const trimmed = kept[maxLines - 1]?.slice(0, Math.max(1, width - 1)) ?? "";
+  kept[maxLines - 1] = `${trimmed}…`.slice(0, width);
+  return kept;
+}
+
 export function renderDetail(tickets: Ticket[], options: ViewOptions): string {
   const frame = new Frame(options.width, options.height);
   const layout = layoutGraph(tickets, DETAIL_LAYOUT);
@@ -252,15 +312,20 @@ export function renderDetail(tickets: Ticket[], options: ViewOptions): string {
   const byId = new Map(tickets.map((t) => [t.id, t]));
   const ticket = byId.get(focus.id)!;
 
-  const boxW = Math.max(14, Math.min(22, Math.floor((options.width - 12) / 3)));
-  const boxH = 3;
-  const gap = Math.max(4, Math.floor((options.width - boxW * 3) / 2));
+  const gap = options.width >= 110 ? 6 : 4;
+  const boxW = Math.max(18, Math.min(42, Math.floor((options.width - gap * 2 - 1) / 3)));
+  const titleW = boxW - 4;
+  // A short panel gets short blocks: one title line and no meta row, so two
+  // neighbours fit where a five-row block would allow only one.
+  const compact = options.height < 18;
+  const boxH = compact ? 3 : 5;
+  const titleLines = compact ? 1 : 2;
   const leftX = 0;
   const midX = boxW + gap;
   const rightX = midX + boxW + gap;
-  const top = 2;
+  const top = compact ? 1 : 2;
   const rowStep = boxH + 1;
-  const room = Math.max(1, Math.floor((options.height - top - 3) / rowStep));
+  const room = Math.max(1, Math.floor((options.height - top - 2) / rowStep));
   const portRow = top + 1;
 
   const blockers = ticket.blockedBy.filter((id) => byId.has(id));
@@ -268,57 +333,52 @@ export function renderDetail(tickets: Ticket[], options: ViewOptions): string {
   const blockerRows = blockers.slice(0, room).map((_, index) => top + index * rowStep + 1);
   const blockedRows = blocked.slice(0, room).map((_, index) => top + index * rowStep + 1);
 
-  // Edges first, boxes after: boxes clear their interior, so anything drawn under
-  // them disappears instead of leaking through.
+  // Connectors first, boxes after. Both stop on the border column, and the border
+  // is drawn with the merging line writer, so the frame turns into ├ and ┤ where an
+  // edge lands instead of leaving a gap next to it.
   if (blockerRows.length === 1 && blockerRows[0] === portRow) {
-    frame.hLine(leftX + boxW, midX - 2, portRow);
+    frame.hLine(leftX + boxW - 1, midX, portRow);
   } else if (blockerRows.length) {
     const busX = leftX + boxW + Math.floor(gap / 2);
     frame.vLine(Math.min(portRow, ...blockerRows), Math.max(portRow, ...blockerRows), busX);
-    for (const row of blockerRows) {
-      frame.hLine(leftX + boxW, busX - 1, row);
-      frame.line(busX, row, "├");
-    }
-    frame.hLine(busX + 1, midX - 2, portRow);
-    frame.line(busX, portRow, "├");
+    for (const row of blockerRows) frame.hLine(leftX + boxW - 1, busX, row);
+    frame.hLine(busX, midX, portRow);
   }
-  if (blockerRows.length) frame.put(midX - 1, portRow, "▶");
 
   if (blockedRows.length === 1 && blockedRows[0] === portRow) {
-    frame.hLine(midX + boxW, rightX - 2, portRow);
-    frame.put(rightX - 1, portRow, "▶");
+    frame.hLine(midX + boxW - 1, rightX, portRow);
   } else if (blockedRows.length) {
     const busX = midX + boxW + Math.floor(gap / 2);
     frame.vLine(Math.min(portRow, ...blockedRows), Math.max(portRow, ...blockedRows), busX);
-    frame.hLine(midX + boxW, busX - 1, portRow);
-    frame.line(busX, portRow, "┤");
-    for (const row of blockedRows) {
-      frame.hLine(busX + 1, rightX - 2, row);
-      frame.line(busX, row, "├");
-      frame.put(rightX - 1, row, "▶");
-    }
+    frame.hLine(midX + boxW - 1, busX, portRow);
+    for (const row of blockedRows) frame.hLine(busX, rightX, row);
   }
 
-  const drawColumn = (ids: string[], x: number) => {
-    ids.slice(0, room).forEach((id, index) => {
-      const neighbour = byId.get(id);
-      if (!neighbour) return;
-      const y = top + index * rowStep;
-      const mark = statusGlyph(neighbour, frontier, false);
-      frame.titled(x, y, boxW, boxH, `${mark} ${typeLetter(neighbour)} ${neighbour.title}`);
-      frame.text(x + 2, y + 1, clip(neighbour.id, boxW - 4));
-    });
-    if (ids.length > room) {
-      frame.text(x + 1, top + room * rowStep, `+${ids.length - room} more`);
+  const drawBox = (entry: Ticket, x: number, y: number, selected: boolean) => {
+    frame.rect(x, y, boxW, boxH, selected);
+    const mark = statusGlyph(entry, frontier, selected);
+    const lines = wrapTitle(`${mark} ${typeLetter(entry)} ${entry.title}`, titleW, titleLines);
+    lines.forEach((line, index) => frame.text(x + 2, y + 1 + index, line));
+    if (boxH > 3) {
+      const who = entry.assignee ? ` @${entry.assignee}` : "";
+      frame.text(x + 2, y + boxH - 2, clip(`${entry.id.replace(/^gh:/, "#")} ${entry.type}${who}`, titleW));
     }
   };
 
-  drawColumn(blockers, leftX);
-  drawColumn(blocked, rightX);
-  frame.titled(midX, top, boxW, boxH, `${statusGlyph(ticket, frontier, true)} ${typeLetter(ticket)} ${ticket.title}`, true);
-  frame.text(midX + 2, top + 1, clip(`${ticket.id} · ${ticket.type}`, boxW - 4));
+  blockers.slice(0, room).forEach((id, index) => {
+    const entry = byId.get(id);
+    if (entry) drawBox(entry, leftX, top + index * rowStep, false);
+  });
+  blocked.slice(0, room).forEach((id, index) => {
+    const entry = byId.get(id);
+    if (entry) drawBox(entry, rightX, top + index * rowStep, false);
+  });
+  drawBox(ticket, midX, top, true);
 
-  const meta = `${ticket.id}  ${ticket.type}  ${ticket.status}${ticket.assignee ? `  @${ticket.assignee}` : ""}`;
+  if (blockers.length > room) frame.text(leftX + 1, top + room * rowStep, `+${blockers.length - room} more`);
+  if (blocked.length > room) frame.text(rightX + 1, top + room * rowStep, `+${blocked.length - room} more`);
+
+  const meta = `${ticket.id}  ${ticket.type}  ${ticket.status}${ticket.assignee ? `  @${ticket.assignee}` : ""}  ${blockers.length} blocked by · ${blocked.length} blocking`;
   frame.text(1, options.height - 2, clip(meta, options.width - 2));
 
   header(frame, options.title, tickets, frontier, "detail");

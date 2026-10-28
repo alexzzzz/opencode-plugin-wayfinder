@@ -1,14 +1,14 @@
 /**
- * The plugin: one panel, one command, one key layer.
+ * The plugin: one panel, one command, one key handler.
  *
- * The panel paints the frame buffer from `renderAfter` rather than building a Solid text tree, and
- * reads keys from the renderer's key stream rather than a targeted keymap layer. Both are
- * consequences of how the host treats slot claims; see "What the host actually does" in
- * research/render-primitives.md for the measurements behind them.
+ * Two host facts shape this file, both found by running it:
+ * - the panel claim is sized by its content, so the box carries one spacer line
+ *   per row and paints over them from `renderAfter`;
+ * - slot claims do not pick up fine-grained signal updates, so the frame is built
+ *   at paint time instead of being a reactive text tree.
  */
 
-import { appendFileSync, mkdirSync } from "node:fs";
-import { createRoot, createSignal } from "solid-js";
+import { For, createRoot, createSignal } from "solid-js";
 import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { frontierOf, layoutGraph, type Ticket } from "./layout.ts";
@@ -19,7 +19,6 @@ import { loadGithubMap } from "./source/github.ts";
 const NAME = "wayfinder";
 const ID = "wayfinder.tui";
 const REFRESH_MS = 30_000;
-const DEBUG = Boolean(process.env["WAYFINDER_DEBUG"]);
 
 interface PanelInput {
   readonly name: string;
@@ -30,12 +29,6 @@ interface PanelInput {
   readonly focus: () => void;
   readonly close: () => void;
   readonly toggleFullscreen: () => void;
-}
-
-interface Snapshot {
-  graph?: MapGraph;
-  error?: string;
-  cwd?: string;
 }
 
 interface Paintable {
@@ -51,60 +44,54 @@ interface Cell {
   bg: RGBA;
 }
 
-// Panel state lives in the module, not in the component: `f` switches the claim
-// to fullscreen, which remounts the component and would otherwise reset the view.
-const [snapshot, setSnapshot] = createRoot(() => createSignal<Snapshot>({}));
-const [selected, setSelected] = createRoot(() => createSignal<string>());
+const [snapshot, setSnapshot] = createRoot(() => createSignal<{ graph?: MapGraph; error?: string }>({}));
+const [selected, setSelected] = createRoot(() => createSignal<string | undefined>(undefined));
 const [view, setView] = createRoot(() => createSignal<"overview" | "detail">("overview"));
 
 let context: Plugin.Context | undefined;
 let panelInput: PanelInput | undefined;
 let inflight: Promise<void> | undefined;
 let repaint: (() => void) | undefined;
-let timerStarted = false;
 let detachKeys: (() => void) | undefined;
+let timerStarted = false;
 
-function message(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
-function appendLog(line: string) {
-  if (!DEBUG) return;
-  try {
-    const dir = `${process.cwd()}/temp`;
-    mkdirSync(dir, { recursive: true });
-    appendFileSync(`${dir}/wayfinder.log`, `${new Date().toISOString()} ${line}\n`);
-  } catch {
-    // logging must never take the panel down
-  }
-}
-
-function directory(): string {
+function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
+}
+
+async function refresh(): Promise<void> {
+  if (inflight) return inflight;
+  inflight = (async () => {
+    try {
+      const { graph } = await loadGithubMap(cwd());
+      setSnapshot({ graph });
+      if (!selected() || !graph.tickets.some((ticket) => ticket.id === selected())) {
+        setSelected([...frontierOf(graph.tickets)][0] ?? graph.tickets[0]?.id);
+      }
+    } catch (cause) {
+      setSnapshot({ error: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      inflight = undefined;
+      repaint?.();
+    }
+  })();
+  return inflight;
 }
 
 function tickets(): Ticket[] {
   return snapshot().graph?.tickets ?? [];
 }
 
-function panelShowing(): boolean {
-  return context?.ui.panel.current()?.name === NAME;
-}
-
 function currentId(): string | undefined {
-  const list = tickets();
   const id = selected();
-  if (id && list.some((ticket) => ticket.id === id)) return id;
-  return [...frontierOf(list)][0];
-}
-
-function orderedIds(): string[] {
-  return layoutGraph(tickets(), { nodeW: 1, nodeH: 1, rowGap: 1, colGap: 10 }).nodes.map((node) => node.id);
+  if (id && tickets().some((ticket) => ticket.id === id)) return id;
+  return [...frontierOf(tickets())][0];
 }
 
 function move(delta: number) {
-  const ids = orderedIds();
-  if (!ids.length) return;
+  const list = tickets();
+  if (!list.length) return;
+  const ids = layoutGraph(list, { nodeW: 1, nodeH: 1, rowGap: 1, colGap: 10 }).nodes.map((node) => node.id);
   const anchor = selected() ?? currentId() ?? ids[0]!;
   const index = Math.max(0, ids.indexOf(anchor));
   setSelected(ids[(index + delta + ids.length) % ids.length]);
@@ -120,41 +107,9 @@ function nextFrontier() {
   repaint?.();
 }
 
-function selectedTicket(): Ticket | undefined {
-  const id = selected() ?? currentId();
-  return tickets().find((ticket) => ticket.id === id);
-}
-
-export async function refreshMap(cwd: string): Promise<void> {
-  if (inflight) return inflight;
-  inflight = (async () => {
-    try {
-      appendLog(`refresh ${cwd}`);
-      const { graph, gh } = await loadGithubMap(cwd);
-      appendLog(`loaded ${graph.tickets.length} tickets via ${gh}`);
-      setSnapshot({ graph, cwd });
-    } catch (cause) {
-      appendLog(`error ${message(cause)}`);
-      setSnapshot((previous) => ({ ...previous, error: message(cause), cwd }));
-    } finally {
-      inflight = undefined;
-      repaint?.();
-    }
-  })();
-  return inflight;
-}
-
-function startTimer() {
-  const timer = setInterval(() => {
-    if (!panelShowing()) return;
-    const cwd = snapshot().cwd ?? directory();
-    void refreshMap(cwd);
-  }, REFRESH_MS);
-  (timer as { unref?: () => void }).unref?.();
-}
-
-function openInBrowser(ticket: Ticket) {
-  if (!ticket.url) return;
+function openSelected() {
+  const ticket = tickets().find((entry) => entry.id === (selected() ?? currentId()));
+  if (!ticket?.url) return;
   const command =
     process.platform === "win32"
       ? ["cmd", "/c", "start", "", ticket.url]
@@ -168,120 +123,98 @@ function openInBrowser(ticket: Ticket) {
   }
 }
 
-function toggleView() {
-  setView((mode) => (mode === "overview" ? "detail" : "overview"));
-  panelInput?.toggleFullscreen();
-  repaint?.();
-}
-
 function closePanel() {
-  panelInput?.close();
+  panelInput = undefined;
+  context?.ui.panel.close();
   repaint?.();
 }
 
 function handleKey(event: KeyEvent) {
-  if (event.eventType !== "press") return;
-  if (!panelShowing()) return;
-
-  const name = event.name;
-  const plain = !event.ctrl && !event.meta && !event.shift && !event.super;
-  let handled = true;
-
-  switch (plain ? name : "") {
+  if (!panelInput) return;
+  switch (String((event as { name?: string }).name ?? "")) {
     case "up":
     case "left":
       move(-1);
-      break;
+      return;
     case "down":
     case "right":
       move(1);
-      break;
+      return;
     case "tab":
       nextFrontier();
-      break;
+      return;
     case "return":
-    case "enter": {
-      const ticket = selectedTicket();
-      if (ticket) openInBrowser(ticket);
-      break;
-    }
+    case "enter":
+      openSelected();
+      return;
     case "f":
-      toggleView();
-      break;
+      setView((mode) => (mode === "overview" ? "detail" : "overview"));
+      repaint?.();
+      return;
     case "r":
-      void refreshMap(snapshot().cwd ?? directory());
-      break;
+      void refresh();
+      return;
     case "q":
     case "escape":
       closePanel();
-      break;
+      return;
     default:
-      handled = false;
-  }
-
-  if (handled) {
-    event.preventDefault();
-    event.stopPropagation();
+      return;
   }
 }
 
-function Panel(props: { input: PanelInput; ctx: Plugin.Context }) {
-  panelInput = props.input;
-
-  if (!snapshot().graph && !inflight) void refreshMap(directory());
-  if (!timerStarted) {
-    timerStarted = true;
-    startTimer();
-  }
-  // The panel owns the key layer, so it takes focus from the composer while open.
-  if (!props.input.focused) queueMicrotask(() => props.input.focus());
-
-  const buildFrame = (width: number, height: number): Cell[][] => {
-    const graph = snapshot().graph;
-    const back = props.ctx.theme.background.base;
-    const text = props.ctx.theme.text.base;
-    const muted = props.ctx.theme.text.muted;
-
-    if (!graph) {
-      const line = snapshot().error ? `map error: ${snapshot().error}` : "loading the map…";
-      return Array.from({ length: height }, (_, row) =>
-        Array.from({ length: width }, (_, column) => ({
-          ch: row === 1 ? (line[column] ?? " ") : " ",
-          fg: muted,
-          bg: back,
-        })),
-      );
-    }
-
-    const options = { width, height, title: graph.title, selected: selected() ?? currentId() ?? "" };
-    const rendered = view() === "detail" ? renderDetail(graph.tickets, options) : renderOverview(graph.tickets, options);
-    const rows = rendered.split("\n");
-    return Array.from({ length: height }, (_, row) =>
-      Array.from({ length: width }, (_, column) => ({ ch: rows[row]?.[column] ?? " ", fg: text, bg: back })),
+function buildFrame(width: number, height: number): Cell[][] {
+  const theme = context!.theme;
+  const blank = (): Cell[][] =>
+    Array.from({ length: height }, () =>
+      Array.from({ length: width }, () => ({ ch: " ", fg: theme.text.muted, bg: theme.background.base })),
     );
-  };
+
+  const graph = snapshot().graph;
+  if (!graph) {
+    const cells = blank();
+    const line = snapshot().error ? `map error: ${snapshot().error}` : "loading the map…";
+    for (let column = 0; column < Math.min(width, line.length); column++) {
+      cells[1]![column] = { ch: line[column]!, fg: theme.text.muted, bg: theme.background.base };
+    }
+    return cells;
+  }
+
+  const options = { width, height, title: graph.title, selected: selected() ?? currentId() ?? "" };
+  const rendered = view() === "detail" ? renderDetail(graph.tickets, options) : renderOverview(graph.tickets, options);
+  const rows = rendered.split("\n");
+  return Array.from({ length: height }, (_, row) =>
+    Array.from({ length: width }, (_, column) => ({
+      ch: rows[row]?.[column] ?? " ",
+      fg: theme.text.base,
+      bg: theme.background.base,
+    })),
+  );
+}
+
+function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }) {
+  panelInput = props.input;
 
   return (
     <box
       width="100%"
-      height="100%"
+      height={props.height}
       focusable
       backgroundColor={props.ctx.theme.background.base}
       onMouseDown={() => props.input.focus()}
       renderAfter={function (this: Paintable, buffer: OptimizedBuffer) {
-        panelInput = props.input;
         if (this.width <= 0 || this.height <= 0) return;
-        const originX = Math.max(0, this.screenX);
-        const originY = Math.max(0, this.screenY);
         const cells = buildFrame(this.width, this.height);
         for (let row = 0; row < cells.length; row++) {
           for (let column = 0; column < cells[row]!.length; column++) {
             const cell = cells[row]![column]!;
-            buffer.setCell(originX + column, originY + row, cell.ch, cell.fg, cell.bg);
+            buffer.setCell(this.screenX + column, this.screenY + row, cell.ch, cell.fg, cell.bg);
           }
         }
       }}
-    />
+    >
+      <For each={Array.from({ length: props.height }, () => " ")}>{(line) => <text>{line}</text>}</For>
+    </box>
   );
 }
 
@@ -290,6 +223,8 @@ export default {
   setup(ctx) {
     context = ctx;
     const renderer = ctx.renderer as unknown as {
+      width?: number;
+      height?: number;
       requestRender?: () => void;
       keyInput?: { on?: (event: string, handler: (event: KeyEvent) => void) => void; off?: (event: string, handler: (event: KeyEvent) => void) => void };
     };
@@ -300,15 +235,23 @@ export default {
         // best effort
       }
     };
+
     renderer.keyInput?.on?.("keypress", handleKey);
     detachKeys = () => renderer.keyInput?.off?.("keypress", handleKey);
 
+    if (!timerStarted) {
+      timerStarted = true;
+      const timer = setInterval(() => {
+        if (panelInput) void refresh();
+      }, REFRESH_MS);
+      (timer as { unref?: () => void }).unref?.();
+    }
+
+    const panelHeight = Math.max(12, Math.min(30, (renderer.height ?? 32) - 2));
+
     const panel = ctx.ui.slot({
       append: "session.panel",
-      render: (input) => {
-        appendLog(`slot render name=${input.name} width=${input.width} presentation=${input.presentation}`);
-        return input.name === NAME ? <Panel input={input} ctx={ctx} /> : null;
-      },
+      render: (input) => (input.name === NAME ? <Panel input={input} ctx={ctx} height={panelHeight} /> : null),
     });
 
     const commands = ctx.ui.slot({
@@ -326,10 +269,10 @@ export default {
               slash: { name: "wayfinder" },
               run: () => {
                 const opened = ctx.ui.panel.open(NAME, { presentation: "panel" });
-                appendLog(`open requested -> ${opened}`);
                 if (!opened) {
-                  ctx.ui.toast.show({ variant: "info", message: "Open a session first: /wayfinder works inside a session" });
+                  ctx.ui.toast.show({ variant: "info", message: "Open a session first: the map lives in a session panel" });
                 }
+                void refresh();
                 repaint?.();
               },
             },
@@ -344,7 +287,6 @@ export default {
       commands();
       detachKeys?.();
       detachKeys = undefined;
-      ctx.ui.panel.close();
       context = undefined;
       panelInput = undefined;
     };

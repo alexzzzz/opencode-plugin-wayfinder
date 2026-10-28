@@ -38,7 +38,7 @@ start screen it says so instead of opening.
 | `↑` `↓` `←` `→` | move the selection |
 | `tab` | next ready ticket (the frontier) |
 | `enter` | open the selected issue in the browser |
-| `f` | switch overview ↔ detail, and fullscreen |
+| `f` | switch overview ↔ detail |
 | `r` | refresh now |
 | `q` | close |
 
