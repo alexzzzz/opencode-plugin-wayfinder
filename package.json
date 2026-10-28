@@ -1,0 +1,50 @@
+{
+  "name": "opencode-plugin-wayfinder",
+  "version": "0.1.0",
+  "description": "opencode TUI plugin: a wayfinder map as a dependency graph in the terminal",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./tui": {
+      "types": "./dist/tui.d.ts",
+      "import": "./dist/tui.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun run build.mjs && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "frames": "bun scripts/prototype.ts"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.0.18"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.6.5",
+    "@opentui/solid": ">=0.6.5",
+    "solid-js": ">=1.9.12"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@opentui/core": "^0.6.5",
+    "@opentui/solid": "^0.6.5",
+    "@types/bun": "^1.4.3",
+    "esbuild": "^0.28.2",
+    "solid-js": "^1.9.12",
+    "typescript": "^5.9.3"
+  }
+}

@@ -18,6 +18,8 @@ export interface Ticket {
   status: "open" | "closed";
   assignee?: string;
   blockedBy: string[];
+  /** Set by the GitHub source; absent for local markdown. */
+  url?: string;
   warnings?: string[];
 }
 
