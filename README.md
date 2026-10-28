@@ -35,6 +35,8 @@ start screen it says so instead of opening.
 | Key | Action |
 | --- | --- |
 | `/wayfinder` | open the panel |
+| drag with the mouse | pan the map |
+| wheel | pan vertically |
 | `↑` `↓` `←` `→` | move the selection |
 | `tab` | next ready ticket (the frontier) |
 | `enter` | open the selected issue in the browser |

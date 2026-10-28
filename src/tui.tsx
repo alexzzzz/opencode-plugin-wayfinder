@@ -13,6 +13,7 @@ import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { frontierOf, layoutGraph, type Ticket } from "./layout.ts";
 import type { MapGraph } from "./map.ts";
+import { NO_PAN, beginGrab, dragTo, scrollPan, type Grab, type Pan } from "./pan.ts";
 import { renderDetail, renderOverview } from "./render.ts";
 import { loadGithubMap } from "./source/github.ts";
 
@@ -47,6 +48,7 @@ interface Cell {
 const [snapshot, setSnapshot] = createRoot(() => createSignal<{ graph?: MapGraph; error?: string }>({}));
 const [selected, setSelected] = createRoot(() => createSignal<string | undefined>(undefined));
 const [view, setView] = createRoot(() => createSignal<"overview" | "detail">("overview"));
+const [pan, setPan] = createRoot(() => createSignal<Pan>(NO_PAN));
 
 let context: Plugin.Context | undefined;
 let panelInput: PanelInput | undefined;
@@ -54,6 +56,7 @@ let inflight: Promise<void> | undefined;
 let repaint: (() => void) | undefined;
 let detachKeys: (() => void) | undefined;
 let timerStarted = false;
+let drag: Grab | undefined;
 
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
@@ -180,7 +183,7 @@ function buildFrame(width: number, height: number): Cell[][] {
     return cells;
   }
 
-  const options = { width, height, title: graph.title, selected: selected() ?? currentId() ?? "" };
+  const options = { width, height, title: graph.title, selected: selected() ?? currentId() ?? "", panX: pan().x, panY: pan().y };
   const rendered = view() === "detail" ? renderDetail(graph.tickets, options) : renderOverview(graph.tickets, options);
   const rows = rendered.split("\n");
   return Array.from({ length: height }, (_, row) =>
@@ -195,13 +198,35 @@ function buildFrame(width: number, height: number): Cell[][] {
 function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }) {
   panelInput = props.input;
 
+  // Panning is a grab: the drag start stores the offset, and every move adds the
+  // distance travelled. The handlers sit on the spacer lines too, because a hit
+  // test hits the topmost renderable, and those lines cover the panel.
+  const mouse = {
+    onMouseDown: (event: { x: number; y: number }) => {
+      drag = beginGrab(pan(), event.x, event.y);
+      props.input.focus();
+    },
+    onMouseDrag: (event: { x: number; y: number }) => {
+      if (!drag) return;
+      setPan(dragTo(drag, event.x, event.y));
+      repaint?.();
+    },
+    onMouseUp: () => {
+      drag = undefined;
+    },
+    onMouseScroll: (event: { scroll?: { delta: number } }) => {
+      setPan((current) => scrollPan(current, event.scroll?.delta ?? 0));
+      repaint?.();
+    },
+  };
+
   return (
     <box
       width="100%"
       height={props.height}
       focusable
       backgroundColor={props.ctx.theme.background.base}
-      onMouseDown={() => props.input.focus()}
+      {...mouse}
       renderAfter={function (this: Paintable, buffer: OptimizedBuffer) {
         if (this.width <= 0 || this.height <= 0) return;
         const cells = buildFrame(this.width, this.height);
@@ -213,7 +238,9 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
         }
       }}
     >
-      <For each={Array.from({ length: props.height }, () => " ")}>{(line) => <text>{line}</text>}</For>
+      <For each={Array.from({ length: props.height }, () => " ")}>
+        {(line) => <text {...mouse}>{line}</text>}
+      </For>
     </box>
   );
 }
@@ -268,6 +295,7 @@ export default {
               palette: true,
               slash: { name: "wayfinder" },
               run: () => {
+                setPan(NO_PAN);
                 const opened = ctx.ui.panel.open(NAME, { presentation: "panel" });
                 if (!opened) {
                   ctx.ui.toast.show({ variant: "info", message: "Open a session first: the map lives in a session panel" });

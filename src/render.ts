@@ -233,21 +233,46 @@ export interface ViewOptions {
   height: number;
   title: string;
   selected: string;
-  scrollX?: number;
-  scrollY?: number;
+  /** Mouse pan in cells, added to the automatic centring. */
+  panX?: number;
+  panY?: number;
 }
 
-function centreOn(layout: Layout, id: string, options: ViewOptions, top: number) {
+/**
+ * Where the graph sits when nothing is panned: centred when it fits, otherwise
+ * centred on the selected ticket. Panning is added on top and clamped so a few
+ * columns of the graph always stay on screen.
+ */
+function viewOffsets(layout: Layout, id: string, options: ViewOptions, top: number) {
+  const usable = Math.max(1, options.height - top - 1);
   const node = layout.byId.get(id);
-  if (!node) return { dx: 0, dy: top };
-  const usable = options.height - top - 1;
-  const maxDx = Math.max(0, layout.width - options.width + 2);
-  const maxDy = Math.max(0, layout.height - usable);
-  const wantDx = node.x + Math.floor(node.w / 2) - Math.floor(options.width / 2);
-  const wantDy = node.y - Math.floor(usable / 2);
+
+  const fitsX = layout.width <= options.width - 2;
+  const fitsY = layout.height <= usable;
+
+  const centredX = Math.floor((options.width - layout.width) / 2);
+  // Centre vertically when the graph nearly fills the panel; a short graph sits one
+  // row under the header instead of floating in the middle of an empty box.
+  const spare = Math.max(0, usable - layout.height);
+  const centredY = top + (spare <= 4 ? Math.floor(spare / 2) : 1);
+
+  const baseDx = fitsX ? centredX : node
+    ? -Math.min(Math.max(node.x + Math.floor(node.w / 2) - Math.floor(options.width / 2), 0), Math.max(0, layout.width - options.width + 2))
+    : 0;
+  const baseDy = fitsY ? centredY : node
+    ? top - Math.min(Math.max(node.y - Math.floor(usable / 2), 0), Math.max(0, layout.height - usable))
+    : top;
+
+  const panX = options.panX ?? 0;
+  const panY = options.panY ?? 0;
+  const minDx = 3 - layout.width;
+  const maxDx = options.width - 3;
+  const minDy = top - layout.height + 2;
+  const maxDy = options.height - 3;
+
   return {
-    dx: -Math.min(Math.max(wantDx, 0), maxDx),
-    dy: top - Math.min(Math.max(wantDy, 0), maxDy),
+    dx: Math.min(Math.max(baseDx + panX, minDx), maxDx),
+    dy: Math.min(Math.max(baseDy + panY, minDy), maxDy),
   };
 }
 
@@ -255,7 +280,7 @@ export function renderOverview(tickets: Ticket[], options: ViewOptions): string 
   const frame = new Frame(options.width, options.height);
   const layout = layoutGraph(tickets, OVERVIEW_LAYOUT);
   const frontier = frontierOf(tickets);
-  const { dx, dy } = centreOn(layout, options.selected, options, 2);
+  const { dx, dy } = viewOffsets(layout, options.selected, options, 2);
 
   // Only the selected ticket's own edges are drawn. Every edge at once measured a
   // hairball at 40 tickets (see the note on the prototype branch), and the shape of
@@ -264,10 +289,10 @@ export function renderOverview(tickets: Ticket[], options: ViewOptions): string 
     (edge) => edge.from === options.selected || edge.to === options.selected,
   );
 
-  for (const edge of visible) drawEdge(frame, edge, dx + (options.scrollX ?? 0), dy + (options.scrollY ?? 0));
+  for (const edge of visible) drawEdge(frame, edge, dx, dy);
   for (const node of layout.nodes) {
     const ticket = tickets.find((t) => t.id === node.id)!;
-    frame.put(node.x + dx + (options.scrollX ?? 0), node.y + dy + (options.scrollY ?? 0), statusGlyph(ticket, frontier, ticket.id === options.selected));
+    frame.put(node.x + dx, node.y + dy, statusGlyph(ticket, frontier, ticket.id === options.selected));
   }
 
   header(frame, options.title, tickets, frontier, "overview");
