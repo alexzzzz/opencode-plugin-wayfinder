@@ -445,12 +445,36 @@ Notes on the sketch, each of which the notes above back:
 
 ## Not verified
 
-- Whether a focused panel receives keys before the prompt, and whether a `target`ed keymap layer
-  *blocks* the composer's bindings or merely adds to them. Host policy, not in the published types.
 - Whether `extend()` from a plugin bundle shares the catalogue instance the host renders from. The
   API exists (`catalogue.d.ts:56-68`); two copies of `@opentui/solid` would each have their own
   registry.
-- Panel height: no input field provides it; the sketch assumes layout with `height="100%"` works in
-  the claim, which is standard renderable behaviour but was not exercised through the host slot.
-- Whether `ctx.ui.slot({ append: "session.panel" })` composes with the host's own panel chrome the
-  way `append` does for `sidebar.content` in the installed plugins. The type says it should.
+
+## What the host actually does (measured 2026-10-28, opencode 2.2.0)
+
+Run against this repository's own map in a 226x32 pane, panel claim 113x32 at `screenX=113`.
+
+- **`ctx.ui.panel.open()` needs a session route.** The host wrapper returns `false` when the route
+  is `home` (the start screen) or when the plugin registry is inactive; the widened bundle shows
+  `if (y.type !== "session") return !1`. From the start screen the command silently did nothing until
+  the plugin learned to report it. Continuing a session (`opencode -s ses_...`) makes it succeed.
+- **Slot claims do not re-render on signal changes.** A panel left the frame on "loading the map…"
+  while the transcript kept streaming. Painting from `renderAfter` and calling
+  `ctx.renderer.requestRender()` after a store change updates the frame; the buffer passed to
+  `renderAfter` is screen-sized, so absolute `setCell(screenX + column, screenY + row, …)` lands
+  where expected (measured `screen=226x32 box=113,0`, cells drawn from column 113).
+- **`renderAfter` runs per frame, not per state change.** It also runs with a zero-sized box during
+  layout, so guard on `width`/`height` before drawing.
+- **Fullscreen remounts the claim.** `toggleFullscreen()` destroys and recreates the `session.panel`
+  slot at the new width (measured: `width=113` → `width=226`, `screenX=0`). Component-local state
+  resets on that remount; keep the selected ticket and the view mode in module scope.
+- **Keys: `ctx.renderer.keyInput.on("keypress", …)`, not a targeted keymap layer.** A
+  `keymap.layer` with `target: () => box` received nothing in the claim. The renderer stream delivers
+  `KeyEvent` with `eventType`, `name`, `ctrl`/`meta`/`shift`/`super`, and `preventDefault()` /
+  `stopPropagation()`; calling both keeps the composer from also receiving the key. zenproxy reads
+  keys the same way (`plugins/zenproxy/tui.tsx:168-183`).
+- **The panel box fills the claim.** `height="100%"` plus `flexGrow` from the host means the
+  `renderAfter` `this.width`/`this.height` are the usable panel size, so no sizing input is needed.
+- **`ctx.ui.panel.current()` is the open check.** It reports this plugin's active panel, which is
+  what a key handler should gate on; `open()` returning `false` means "already open" or "no session
+  route", never "failed after opening".
+
