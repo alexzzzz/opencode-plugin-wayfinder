@@ -64,10 +64,10 @@ export interface LayoutEdge {
   from: string;
   to: string;
   /**
-   * A jump crosses a column. In a box map it is drawn as a label at the entry
-   * instead of a wire: a line that skips a column has to travel through the empty
-   * space of that column, and the detour reads as a bracket enclosing boxes it has
-   * nothing to do with.
+   * A jump crosses at least one whole column. In a box map its wire turns at the first
+   * row that column leaves empty, runs along it past the boxes it has nothing to do with,
+   * and turns back into the target, so it never pierces a box and stays as short as the
+   * boxes allow.
    */
   jump?: boolean;
   points: Point[];
@@ -216,6 +216,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const bordered = options.bordered ?? options.nodeW > 1;
   const inset = bordered ? 0 : 1;
   const heightOf = (id: string) => Math.max(1, Math.round(options.heightOf?.(id) ?? options.nodeH));
+  const layerX = (layer: number) => layer * (options.nodeW + options.colGap);
 
   // The banner sits in the first row, and the columns start under it.
   let layerTop = 0;
@@ -323,31 +324,102 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const portOf = (node: LayoutNode, blocker: LayoutNode): Point => inPorts.get(`${node.id}|${blocker.id}`) ?? node.inPort;
   const exitOf = (node: LayoutNode, blocker: LayoutNode): Point => outPorts.get(`${node.id}|${blocker.id}`) ?? node.outPort;
 
+  // Every edge crosses each gap it passes on its own lane, so two wires never share a
+  // cell inside a gap.
   const laneCount = Math.max(1, options.colGap - 3 - (options.lead ?? 0));
+  const channels = new Map<number, Array<{ blocker: LayoutNode; node: LayoutNode; channelX: number }>>();
+  /** A cell in a gap for this edge: one lane per edge that crosses the gap. */
+  const channelFor = (gap: number, blocker: LayoutNode, node: LayoutNode): number => {
+    const bucket = channels.get(gap) ?? [];
+    channels.set(gap, bucket);
+    const known = bucket.find((entry) => entry.blocker === blocker && entry.node === node);
+    if (known) return known.channelX;
+    const channelX = layerX(gap) + options.nodeW + 1 + (options.lead ?? 0) + (bucket.length % laneCount);
+    bucket.push({ blocker, node, channelX });
+    return channelX;
+  };
 
-  for (const [gap, list] of lanes) {
-    list.sort((a, b) => a.node.inPort.y - b.node.inPort.y || a.blocker.inPort.y - b.blocker.inPort.y);
-    list.forEach(({ blocker, node }, index) => {
-      const channelX = blocker.x + options.nodeW + 1 + (options.lead ?? 0) + (index % laneCount);
+  // A dependency that skips a column crosses it where the column is empty: the wire turns
+  // at the first free row, runs under (or over) the boxes it has nothing to do with, and
+  // turns back. That row is the one nearest the middle of the two ends, so the wire takes
+  // the shortest route the boxes leave open instead of climbing over the whole map.
+  const occupied = new Map<number, Array<[number, number]>>();
+  for (const node of nodes) {
+    if (node.layer < 0) continue;
+    occupied.set(node.layer, [...(occupied.get(node.layer) ?? []), [node.y, node.y + node.h]]);
+  }
+  const freeRows = (layer: number, near: number): number[] => {
+    const spans = occupied.get(layer) ?? [];
+    const rows: number[] = [];
+    for (let y = layerTop; y < height; y++) {
+      if (!spans.some(([top, end]) => y >= top && y < end)) rows.push(y);
+    }
+    return rows.sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b);
+  };
+  // When a column is packed with no free row at all, the wire goes under the map rather
+  // than through a box, and the map grows a row to hold it.
+  let grownTo = height;
+  // Two wires must not share a row where their runs overlap: they would read as one line.
+  const usedCorridors: Array<{ y: number; from: number; to: number }> = [];
+
+  const ordered = new Map(
+    [...lanes].map(([gap, list]) => [
+      gap,
+      [...list].sort((a, b) => a.node.inPort.y - b.node.inPort.y || a.blocker.inPort.y - b.blocker.inPort.y),
+    ]),
+  );
+
+  for (const [, list] of ordered) {
+    for (const { blocker, node } of list) {
       const out = exitOf(blocker, node);
-      const exit = { x: channelX, y: out.y };
       const port = portOf(node, blocker);
-      // A box that skips a column is a label at its entry, not a wire: the detour a wire
-      // would need runs through a column it does not belong to. A one-cell glyph has
-      // nothing to route around, so there the long line is drawn and cheap.
+
       if (bordered && node.layer > blocker.layer + 1) {
-        edges.push({ from: blocker.id, to: node.id, jump: true, points: [out, port] });
-        return;
+        const points: Point[] = [out];
+        let y = out.y;
+        let lastX = out.x;
+        for (let i = 0; i < node.layer - blocker.layer - 1; i++) {
+          const into = channelFor(blocker.layer + i, blocker, node);
+          const outOf = channelFor(blocker.layer + i + 1, blocker, node);
+          const column = blocker.layer + i + 1;
+          const span = { from: layerX(column), to: layerX(column) + options.nodeW };
+          const free = freeRows(column, (y + port.y) / 2);
+          let row = free.find(
+            (candidate) => !usedCorridors.some((used) => used.y === candidate && span.from < used.to && span.to > used.from),
+          );
+          if (row === undefined && free.length) row = free[0];
+          if (row === undefined) {
+            row = grownTo;
+            grownTo += 1;
+          }
+          usedCorridors.push({ y: row, ...span });
+          points.push({ x: into, y }, { x: into, y: row }, { x: outOf, y: row });
+          y = row;
+          lastX = outOf;
+        }
+        points.push({ x: lastX, y: port.y }, port);
+        edges.push({ from: blocker.id, to: node.id, jump: true, points });
+        continue;
       }
+
+      const channelX = channelFor(blocker.layer, blocker, node);
       edges.push({
         from: blocker.id,
         to: node.id,
-        points: [out, exit, { x: channelX, y: port.y }, port],
+        points: [out, { x: channelX, y: out.y }, { x: channelX, y: port.y }, port],
       });
-    });
+    }
   }
 
-  return { nodes, byId, edges, layers: layers.map((ids) => ids.map((id) => byId.get(id)!)), width, height, warnings };
+  return {
+    nodes,
+    byId,
+    edges,
+    layers: layers.map((ids) => ids.map((id) => byId.get(id)!)),
+    width,
+    height: Math.max(height, grownTo),
+    warnings,
+  };
 }
 
 /** Open, unblocked, unclaimed: the edge of the known. */

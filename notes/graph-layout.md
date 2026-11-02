@@ -46,11 +46,12 @@ A box grows a row for every edge that meets it, up to the height its name needs;
 lets the ports stay apart. Every dependency names its far end at both of its ends: the box that
 unblocks writes `#5▸` right after its border, on the row the wire leaves by, and the box that waits
 reads `#5▸` on the row the wire enters. Following a wire through a column of crossings is work;
-reading the number off either end is not. A dependency that skips a column has no wire at all and
-keeps the two references alone. A wire around a column would have to travel through space that
-belongs to boxes it does not touch, and on a real map those detours read as outlines drawn around
-unrelated work. The gap between columns reserves the columns the exit reference needs, so a number
-never sits on a lane.
+reading the number off either end is not. A dependency that skips a column is a wire too: it turns at
+the first row the column leaves empty, runs along it past the boxes it has nothing to do with, and
+turns back into the ticket it blocks. The row is the one nearest the middle of the two ports, so the
+wire takes the shortest route the boxes leave open; two jumps do not share a row where their runs
+would overlap, or they would read as one line. The gap between columns reserves the columns the exit
+reference needs, so a number never sits on a lane.
 
 **One map, detail by zoom.**
 
@@ -80,9 +81,10 @@ never sits on a lane.
 ## What the frames show
 
 Every dependency is drawn once the tickets are boxes, so the whole wiring is visible without moving
-the selection: a short arrow where the columns are adjacent, with the target's id on the source's
-exit and the source's id on the target's entry, and the same pair of labels where the dependency
-skips a column. The cost is measured: at 40 tickets and about 55 edges the lanes still
+the selection: a short arrow where the columns are adjacent, and a wire that steps through the empty
+rows of the columns it crosses where the dependency skips a column, with the target's id on the
+source's exit and the source's id on the target's entry. The cost is measured: at 40 tickets and about
+55 edges the lanes still
 merge into `┼┼` clusters, which is the ceiling of this design — a map that dense reads better as a
 state grid with one detail opened than as one picture. The selected ticket still reads first, because
 its box is drawn double, its own edges take the accent hue, and the view centres on it when the graph
@@ -117,8 +119,8 @@ skip the map, which is never ready, claimed, blocked or done.
   marks the sides where the rest of it continues (`▲▼◄►` beside the zoom factor).
 - Rows are dealt the same way: the stack of boxes in the tallest column sets the height, the gaps
   grow by a row or two when the panel has room, and the graph is centred in what is left.
-- An edge that skips layers is written as a label at its entry instead of a wire, so nothing has to
-  find a free row under a blocker of a different height.
+- An edge that skips layers crosses the columns in between at the rows they leave empty, so no box is
+  ever pierced and the wire takes the shortest route the boxes allow.
 - The overview centres on the selection and clamps its offset, so a graph wider than the panel pans
   with the cursor instead of being cut at the left edge.
 - An arrow key walks the map as it is drawn: the block on that side of the selection wins, a block in

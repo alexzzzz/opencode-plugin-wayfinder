@@ -458,20 +458,6 @@ function drawEdge(
 ) {
   const port = edge.points[edge.points.length - 1]!;
 
-  // A jump says its source outright: `#5▸` on the blocked box's border, on the row the
-  // wire would have entered. Two arrows on two rows and two names leave nothing to
-  // trace through a column the dependency does not pass. Its source keeps the matching
-  // reference, so a box states what it leads to even when no wire leaves it.
-  if (edge.jump) {
-    const from = `${shortId(edge.from)}▸`;
-    labels.push({ x: port.x + dx - from.length, y: port.y + dy, text: from, role });
-    if (kind === "box") {
-      const to = `${shortId(edge.to)}▸`;
-      labels.push({ x: edge.points[0]!.x + dx + 1, y: edge.points[0]!.y + dy, text: to, role });
-    }
-    return;
-  }
-
   for (let i = 0; i < edge.points.length - 1; i++) {
     const a = edge.points[i];
     const b = edge.points[i + 1];
@@ -479,9 +465,9 @@ function drawEdge(
     else frame.vLine(a.y + dy, b.y + dy, a.x + dx, role);
   }
 
-  // The other end says what the wire leads to, in the same language as the jump label:
-  // `#397▸` right after the box that unblocks it. Following a wire through a column of
-  // crossings is work; reading the number off its exit is not.
+  // The exit says what the wire leads to: `#397▸` right after the box that unblocks it.
+  // Following a wire through a column of crossings is work; reading the number off its
+  // exit is not.
   if (kind === "box") {
     const text = `${shortId(edge.to)}▸`;
     const out = edge.points[0]!;

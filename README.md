@@ -42,9 +42,9 @@ Every arrow ends at the ticket it blocks, and a box with several blockers opens 
 each one, so three blockers read as three arrows and never as one line that splits. Both ends of a
 dependency name the ticket at the other end: the box that unblocks writes `#5▸` on its exit, and the
 box that waits reads the same `#5▸` on its entry, so a wire can be followed through a column of
-crossings without tracing it with a finger. A dependency that skips a column has no wire at all and
-keeps the two references: a wire around a column would have to travel through space that belongs to
-boxes it does not touch, and the detour reads as an outline around them.
+crossings without tracing it with a finger. A dependency that skips a column turns at the first row
+that column leaves empty, runs under or over the boxes it has nothing to do with, and turns back into
+the ticket it blocks: the short way round, not a detour over the whole map, and never through a box.
 
 The narrowest box already holds an average name of the map in two lines, and each zoom step adds six
 columns on top of that: the wheel is the only thing that changes a box's width, and a name never

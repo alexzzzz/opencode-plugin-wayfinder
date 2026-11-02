@@ -252,9 +252,46 @@ check(
   "each blocker gets its own arrow",
   entries.every((row) => row.slice(0, dBox.x).trimEnd().endsWith("▸")),
 );
+// A dependency that skips a column used to be a label at its entry. It is a wire now: it
+// leaves its box, crosses above the columns on a bus row, and drops into the target, so
+// no box is pierced on the way.
+const ladderFrame = ladderRows.join("\n");
+const wireGlyph = /[─│┼┬┴├┤┌┐└┘▸]/;
+const pierced: string[] = [];
+for (const hit of ladderHits.values()) {
+  for (let y = hit.y + 1; y < hit.y + hit.h - 1; y++) {
+    for (let x = hit.x + 1; x < hit.x + hit.w - 1; x++) {
+      const glyph = at(ladderFrame, x, y);
+      if (wireGlyph.test(glyph)) pierced.push(`${hit.id} ${glyph}@${x},${y}`);
+    }
+  }
+}
 check(
-  `a dependency that skips a column is written at the entry (got "${entries.map((row) => row.slice(dBox.x - 3, dBox.x)).join(" | ")}")`,
-  entries.some((row) => row.slice(dBox.x - 2, dBox.x) === "a▸"),
+  `a long edge never crosses a box (${pierced.slice(0, 3).join(", ") || "none"})`,
+  pierced.length === 0,
+);
+
+// A long edge takes the short way when the boxes leave one: it turns at the free row
+// nearest its two ends, not at the first row of the map it can find.
+const shortRoute: Ticket[] = [
+  { id: "a", title: "A", type: "task", status: "open", blockedBy: [] },
+  { id: "b", title: "B", type: "task", status: "open", blockedBy: ["a"] },
+  { id: "c", title: "C", type: "task", status: "open", blockedBy: ["a"] },
+  { id: "d", title: "D", type: "task", status: "open", blockedBy: ["a", "b"] },
+];
+const routed = layoutGraph(shortRoute, { nodeW: 10, nodeH: 3, rowGap: 2, colGap: 10, bordered: true });
+const jumpEdge = routed.edges.find((edge) => edge.jump)!;
+const jumpOut = jumpEdge.points[0]!;
+const jumpIn = jumpEdge.points[jumpEdge.points.length - 1]!;
+const occupiedByBoxes = (y: number) =>
+  [...routed.byId.values()].some((node) => node.layer === 1 && y >= node.y && y < node.y + node.h);
+const freeRows = Array.from({ length: routed.height }, (_, y) => y).filter((y) => !occupiedByBoxes(y));
+const middle = (jumpOut.y + jumpIn.y) / 2;
+const nearest = [...freeRows].sort((one, two) => Math.abs(one - middle) - Math.abs(two - middle) || one - two)[0];
+const corridor = jumpEdge.points[2]!.y;
+check(
+  `a long edge turns at the nearest free row (got ${corridor}, nearest ${nearest})`,
+  !!jumpEdge && freeRows.length > 0 && corridor === nearest,
 );
 
 // The other end of every dependency states its target too, so a reader can tell what a
