@@ -1,0 +1,376 @@
+/**
+ * Checks the wheel zoom without a TUI:
+ * - one notch moves along the fixed steps and stops at the ends;
+ * - the single map keeps every ticket at every zoom and gains detail with it;
+ * - the hits name the cells the map draws, and the pointer's ticket stays put.
+ */
+
+import { frontierOf, layoutGraph, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
+import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
+import { scalePan } from "../src/pan.ts";
+import { mapHits } from "../src/render.ts";
+import { mapFrame as renderMap, legendRect } from "./frame.ts";
+import { ZOOM_STEPS, clampZoom, formatZoom, isDefaultZoom, spaced, stepZoom } from "../src/zoom.ts";
+
+const tickets: Ticket[] = [
+  { id: "t1", title: "Map source layer", type: "grilling", status: "closed", blockedBy: [] },
+  { id: "t2", title: "Graph layout", type: "prototype", status: "open", blockedBy: ["t1"] },
+  { id: "t3", title: "Node contents", type: "grilling", status: "open", blockedBy: ["t2"] },
+  { id: "t4", title: "Refreshing", type: "grilling", status: "open", blockedBy: ["t2"] },
+  { id: "t5", title: "Vertical slice", type: "task", status: "open", blockedBy: ["t3", "t4"] },
+];
+
+let failures = 0;
+const check = (label: string, ok: boolean) => {
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${label}`);
+};
+
+// Steps and ends.
+check(`a notch in from 1 lands on ${ZOOM_STEPS[3]} (got ${stepZoom(1, 1)})`, stepZoom(1, 1) === ZOOM_STEPS[3]);
+check(`a notch out from 1 lands on ${ZOOM_STEPS[1]} (got ${stepZoom(1, -1)})`, stepZoom(1, -1) === ZOOM_STEPS[1]);
+check(`zooming in at the top stays there (got ${stepZoom(3, 1)})`, stepZoom(3, 1) === 3);
+check(`zooming out at the bottom stays there (got ${stepZoom(0.5, -1)})`, stepZoom(0.5, -1) === 0.5);
+check(`a wheel that reports no delta keeps the zoom (got ${stepZoom(2, 0)})`, stepZoom(2, 0) === 2);
+check(`a broken zoom falls back to 1 (got ${clampZoom(Number.NaN)})`, clampZoom(Number.NaN) === 1);
+check(`formatZoom keeps the steps short (got ${formatZoom(1.5)}, ${formatZoom(0.75)})`, formatZoom(1.5) === "1.5x" && formatZoom(0.75) === "0.75x");
+check(`the default zoom is not labelled (got ${isDefaultZoom(1)})`, isDefaultZoom(1) && !isDefaultZoom(2));
+check(`spacing scales and keeps a floor (got ${spaced(10, 2)}, ${spaced(1, 0.5, 1)})`, spaced(10, 2) === 20 && spaced(1, 0.5, 1) === 1);
+
+const selected = [...frontierOf(tickets)][0] ?? "t1";
+const options = { width: 160, height: 30, title: "zoom check", selected };
+
+const glyphs = (frame: string) => (frame.match(/[●○◐✓✗]/g) ?? []).length;
+/** Rows between the header and the two chrome lines, where the map lives. */
+const mapRows = (frame: string) => frame.split("\n").slice(2, -2);
+const at = (frame: string, x: number, y: number) => frame.split("\n")[y]?.[x] ?? " ";
+/**
+ * Marks on the ticket cells. A mark sits on the cell of a glyph and on the top border of a
+ * box, two cells in. The frame also carries the legend, which uses the same marks, so
+ * counting every mark in a row would count the key as tickets.
+ */
+const mapGlyphs = (frame: string, hits: readonly { x: number; y: number }[]) =>
+  hits.filter((hit) => /[●○◐✓✗]/.test(at(frame, hit.x, hit.y)) || /[●○◐✓✗]/.test(at(frame, hit.x + 2, hit.y)))
+    .length;
+/** The right edge the map reaches, ignoring the legend that sits in the corner. */
+const widest = (hits: readonly { x: number; w: number }[]) => Math.max(...hits.map((hit) => hit.x + hit.w));
+
+const plain = renderMap(tickets, options);
+check("zoom 1 draws the same frame as no zoom at all", plain === renderMap(tickets, { ...options, zoom: 1 }));
+
+const glyphFrames = [0.5, 0.75].map((zoom) => ({
+  zoom,
+  frame: renderMap(tickets, { ...options, zoom }),
+  hits: mapHits(tickets, { ...options, zoom }),
+}));
+check(
+  `the glyph levels carry all ${tickets.length} tickets (got ${glyphFrames.map((entry) => mapGlyphs(entry.frame, entry.hits)).join(", ")})`,
+  glyphFrames.every((entry) => mapGlyphs(entry.frame, entry.hits) === tickets.length),
+);
+check(
+  "the glyph levels draw no boxes",
+  glyphFrames.every((entry) => !/[┌╔]/.test(entry.frame)),
+);
+check(
+  "the glyph levels draw their arrows",
+  glyphFrames.every((entry) => /▸/.test(mapRows(entry.frame).join(""))),
+);
+
+// At the glyph levels a wire touches the mark it leads to: the arrowhead sits in the cell
+// right before it, never one cell short, so a line cannot end in empty space.
+const loose: string[] = [];
+for (const { frame } of glyphFrames) {
+  mapRows(frame).forEach((row, index) => {
+    for (let x = 0; x < row.length; x++) {
+      if (row[x] === "▸" && !/[●○◐✓✗]/.test(row[x + 1] ?? "")) loose.push(`${index}:${x}`);
+    }
+  });
+}
+check(`every glyph arrow touches its marker (${loose.slice(0, 3).join(", ") || "none"})`, loose.length === 0);
+check(
+  `each glyph step tightens (${glyphFrames.map((entry) => widest(entry.hits)).join(" > ")})`,
+  widest(glyphFrames[0]!.hits) < widest(glyphFrames[1]!.hits),
+);
+
+// A panel wide enough for the whole boxed map, so the checks see every ticket
+// instead of the part that the selected-ticket centring happens to show.
+const wide = { ...options, width: 400 };
+const boxed = [1.5, 2, 3].map((zoom) => ({ zoom, frame: renderMap(tickets, { ...wide, zoom }) }));
+const titleOf = (id: string) => tickets.find((ticket) => ticket.id === id)!.title;
+const bodyOf = (frame: string, box: { x: number; y: number; w: number; h: number }) =>
+  Array.from({ length: box.h - 2 }, (_, index) => frame.split("\n")[box.y + 1 + index] ?? "")
+    .map((row) => row.slice(box.x + 1, box.x + box.w - 1).trim())
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+// The overview is the box map too: it draws frames at 1x, and no name is ever cut —
+// a long one takes more rows instead.
+const overview = renderMap(tickets, { ...options, zoom: 1 });
+const overviewHits = mapHits(tickets, { ...options, zoom: 1 });
+check("the overview draws boxes, not glyphs", /[┌╔]/.test(overview));
+check(
+  `the overview writes every name whole (got "${overviewHits.map((hit) => bodyOf(overview, hit)).join(" | ")}")`,
+  overviewHits.every((hit) => bodyOf(overview, hit) === titleOf(hit.id)),
+);
+check("no box cuts a name", !overviewHits.some((hit) => bodyOf(overview, hit).includes("…")));
+const detailHits = mapHits(tickets, { ...wide, zoom: 2 });
+check(
+  `the overview is narrower than the close view (${Math.max(...overviewHits.map((hit) => hit.x + hit.w))} < ${Math.max(...detailHits.map((hit) => hit.x + hit.w))})`,
+  Math.max(...overviewHits.map((hit) => hit.x + hit.w)) < Math.max(...detailHits.map((hit) => hit.x + hit.w)),
+);
+check(
+  "the box levels show titles inside frames",
+  boxed.every((entry) => entry.frame.includes("┌") && entry.frame.includes("Vertical") && entry.frame.includes("slice")),
+);
+check(
+  `the box levels carry all ${tickets.length} tickets (got ${boxed.map((entry) => mapGlyphs(entry.frame, mapHits(tickets, { ...wide, zoom: entry.zoom }))).join(", ")})`,
+  boxed.every((entry) => mapGlyphs(entry.frame, mapHits(tickets, { ...wide, zoom: entry.zoom })) === tickets.length),
+);
+check(
+  "the box levels write every name in its body",
+  boxed.every((entry) =>
+    mapHits(tickets, { ...wide, zoom: entry.zoom }).every((hit) => bodyOf(entry.frame, hit) === titleOf(hit.id)),
+  ),
+);
+
+// No panel size and no zoom may cut a name: the box takes the rows it needs instead.
+const cut: string[] = [];
+for (const width of [60, 80, 120, 220]) {
+  for (const height of [20, 30, 50]) {
+    for (const zoom of [1, 1.5, 3]) {
+      const size = { width, height, title: "name check", selected, zoom };
+      const frame = renderMap(tickets, size);
+      const card = legendRect(tickets, size);
+      for (const hit of mapHits(tickets, size)) {
+        // Only a box the panel shows whole can be read: a cropped box is a viewport
+        // question, not a name question. The legend card covers its corner, so a box it
+        // touches is cropped too.
+        if (hit.y < 2 || hit.y + hit.h > height - 2 || hit.x < 0 || hit.x + hit.w > width) continue;
+        if (card && hit.x < card.x + card.width && hit.x + hit.w > card.x && hit.y < card.y + card.height) continue;
+        const body = bodyOf(frame, hit);
+        if (!body.includes(titleOf(hit.id))) cut.push(`${width}x${height}@${zoom} ${hit.id} "${body}"`);
+      }
+    }
+  }
+}
+check(`no panel size cuts a name (${cut.slice(0, 2).join(", ") || "none"})`, cut.length === 0);
+
+// One width for every box of a map, chosen so an average name takes two lines; a name
+// past that does not widen the boxes, it makes its own box taller.
+const widths = new Set(mapHits(tickets, { ...wide, zoom: 2 }).map((hit) => hit.w));
+const boxWidth = [...widths][0]!;
+check(`every box of a map has one width (got ${[...widths].join(", ")})`, widths.size === 1);
+check("every step renders without throwing", [...glyphFrames, ...boxed].every((entry) => entry.frame.length > 0));
+
+const meanTitle = Math.round(tickets.reduce((sum, ticket) => sum + ticket.title.length, 0) / tickets.length);
+const baseWidth = Math.min(...mapHits(tickets, { ...wide, zoom: 1 }).map((hit) => hit.w));
+check(
+  `the narrowest box holds an average name in two lines (${meanTitle} chars in ${baseWidth - 4} columns)`,
+  baseWidth - 4 >= Math.ceil(meanTitle / 2),
+);
+
+const twoLines: Ticket[] = [
+  { id: "t1", title: "A name of thirty characters ok!!", type: "task", status: "open", blockedBy: [] },
+];
+const twoLineOptions = { width: 120, height: 20, title: "width check", selected: "t1", zoom: 2 };
+check(
+  `a name of thirty characters takes two lines or fewer (${twoLines[0]!.title.length} in a ${boxWidth}-wide box)`,
+  mapHits(twoLines, twoLineOptions)[0]!.h <= 4,
+);
+
+const mixed: Ticket[] = [
+  { id: "t1", title: "Short name", type: "task", status: "open", blockedBy: [] },
+  { id: "t2", title: "Short name again", type: "task", status: "open", blockedBy: ["t1"] },
+  { id: "t3", title: "Short third", type: "task", status: "open", blockedBy: ["t1"] },
+  {
+    id: "t4",
+    title: "A much longer name that has to wrap over several lines in the same box width",
+    type: "task",
+    status: "open",
+    blockedBy: ["t2"],
+  },
+];
+const mixedOptions = { width: 120, height: 30, title: "height check", selected: "t1", zoom: 2 };
+const mixedHits = new Map(mapHits(mixed, mixedOptions).map((hit) => [hit.id, hit]));
+check(
+  `a long name gets a taller box (${mixedHits.get("t1")?.h} vs ${mixedHits.get("t4")?.h})`,
+  (mixedHits.get("t4")?.h ?? 0) > (mixedHits.get("t1")?.h ?? 0),
+);
+check(
+  "boxes of one map share a width",
+  new Set([...mixedHits.values()].map((hit) => hit.w)).size === 1,
+);
+check(
+  `a long name does not widen the box (${mixedHits.get("t4")?.w} columns)`,
+  mixedHits.get("t4")?.w === mixedHits.get("t1")?.w,
+);
+
+// A map larger than the panel is not squeezed to fit: the boxes keep their width and
+// the header marks the sides where the rest of the map continues.
+const small = { width: 60, height: 20, title: "cut check", selected, zoom: 2 };
+const smallHeader = renderMap(tickets, small).split("\n")[0] ?? "";
+check(`a narrow panel keeps the box width (${Math.max(...mapHits(tickets, small).map((hit) => hit.w))})`, mapHits(tickets, small).every((hit) => hit.w === boxWidth));
+check(`a map larger than the panel marks the cut sides (got ${smallHeader.match(/[▲▼◄►]+/)?.[0] ?? "none"})`, /[▲▼◄►]/.test(smallHeader));
+const roomy = { width: 400, height: 60, title: "cut check", selected, zoom: 2 };
+check("a map that fits marks nothing", !/[▲▼◄►]/.test(renderMap(tickets, roomy).split("\n")[0] ?? ""));
+
+// The type sits on the top border, the name wraps in the body and the id on the
+// bottom border, so nothing a box says is cut at its frame.
+const longName = "A name long enough that one line cannot hold it";
+const single: Ticket[] = [{ id: "t1", title: longName, type: "task", status: "open", blockedBy: [] }];
+const wrapOptions = { width: 60, height: 20, title: "wrap check", selected: "t1", zoom: 2 };
+const wrappedFrame = renderMap(single, wrapOptions);
+const wrappedBox = mapHits(single, wrapOptions)[0]!;
+const wrappedRows = wrappedFrame.split("\n");
+const bodyText = Array.from({ length: wrappedBox.h - 2 }, (_, index) => wrappedRows[wrappedBox.y + 1 + index] ?? "")
+  .map((row) => row.slice(wrappedBox.x + 1, wrappedBox.x + wrappedBox.w - 1).trim())
+  .join(" ")
+  .replace(/\s+/g, " ")
+  .trim();
+check(`a long name is written whole in the body (got "${bodyText}")`, bodyText === longName);
+check(`the box grew a row for the wrapped name (got ${wrappedBox.h})`, wrappedBox.h > 3);
+const topBorder = wrappedRows[wrappedBox.y] ?? "";
+check(`the top border reads state, id and type (got "${topBorder.trim()}")`, /^.*[●○◐✓✗] t1: task/.test(topBorder));
+check("the bottom border carries no text", !(wrappedRows[wrappedBox.y + wrappedBox.h - 1] ?? "").includes("t1"));
+
+// Two blockers never share one arrow, and a dependency that skips a column is written
+// at the entry rather than drawn as a wire around the column it does not touch.
+const ladder: Ticket[] = [
+  { id: "a", title: "First", type: "task", status: "open", blockedBy: [] },
+  { id: "b", title: "Second", type: "task", status: "open", blockedBy: ["a"] },
+  { id: "c", title: "Third", type: "task", status: "open", blockedBy: ["b"] },
+  { id: "d", title: "Fourth", type: "task", status: "open", blockedBy: ["a", "b", "c"] },
+];
+const ladderOptions = { width: 160, height: 40, title: "edge check", selected: "d", zoom: 2 };
+const ladderHits = new Map(mapHits(ladder, ladderOptions).map((hit) => [hit.id, hit]));
+const ladderRows = renderMap(ladder, ladderOptions).split("\n");
+const dBox = ladderHits.get("d")!;
+const entries = Array.from({ length: 3 }, (_, index) => ladderRows[dBox.y + 1 + index] ?? "");
+check(`a box with three blockers grows a row for each (got ${dBox.h} rows)`, dBox.h >= 5);
+check(
+  "each blocker gets its own arrow",
+  entries.every((row) => row.slice(0, dBox.x).trimEnd().endsWith("▸")),
+);
+check(
+  `a dependency that skips a column is written at the entry (got "${entries.map((row) => row.slice(dBox.x - 3, dBox.x)).join(" | ")}")`,
+  entries.some((row) => row.slice(dBox.x - 2, dBox.x) === "a▸"),
+);
+
+// A boxed map fills the panel it is given: every column inside the width, and the
+// boxes spread over the height instead of crowding the header.
+const panel = { width: 120, height: 40, title: "fill check", selected };
+const panelHits = mapHits(tickets, { ...panel, zoom: 2 });
+check(
+  `the boxes stay inside a panel-width map (${Math.max(...panelHits.map((hit) => hit.x + hit.w))} <= ${panel.width})`,
+  panelHits.every((hit) => hit.x >= 0 && hit.x + hit.w <= panel.width),
+);
+check(
+  `the map sits centred in the panel (${Math.min(...panelHits.map((hit) => hit.y))} rows above, ${panel.height - Math.max(...panelHits.map((hit) => hit.y + hit.h))} below)`,
+  Math.abs(Math.min(...panelHits.map((hit) => hit.y)) - (panel.height - Math.max(...panelHits.map((hit) => hit.y + hit.h)))) <= 4,
+);
+
+// The map is the single root: one ◆ above the map rows, every ticket to its right.
+const rooted: Ticket[] = [
+  { id: "gh:1", title: "Map", type: "map", status: "open", blockedBy: [] },
+  ...tickets.map((ticket) => ({ ...ticket, parent: "gh:1" })),
+];
+const roots = (frame: string) => (mapRows(frame).join("").match(/◆/g) ?? []).length;
+check(`the map is the only root (got ${roots(renderMap(rooted, options))})`, roots(renderMap(rooted, options)) === 1);
+const rootedLayout = layoutGraph(rooted, GLYPH_LAYOUT);
+const rootNode = rootedLayout.byId.get("gh:1")!;
+check(
+  "every ticket sits under the map card",
+  rootedLayout.nodes.filter((node) => node.id !== "gh:1").every((node) => node.y >= rootNode.y + rootNode.h),
+);
+check(
+  "the map card costs no column",
+  Math.min(...rootedLayout.nodes.filter((node) => node.id !== "gh:1").map((node) => node.x)) === 0,
+);
+
+// Zoom-to-cursor: the hits have to name the cells the map actually draws, or the
+// wheel pins a ticket that is not under the pointer.
+const glyphOptions = { ...options, zoom: 0.5 };
+const glyphFrame = renderMap(tickets, glyphOptions);
+const glyphHits = mapHits(tickets, glyphOptions);
+check(`the map reports one target per ticket (got ${glyphHits.length})`, glyphHits.length === tickets.length);
+check("every glyph target sits on its glyph", glyphHits.every((hit) => /[●○◐✓✗]/.test(at(glyphFrame, hit.x, hit.y))));
+check(
+  "the mark level also names the ticket",
+  glyphHits.every((hit) =>
+    (glyphFrame.split("\n")[hit.y] ?? "").slice(hit.x, hit.x + hit.w).includes(hit.id),
+  ),
+);
+
+const boxHits = mapHits(tickets, { ...wide, zoom: 2 });
+check(
+  "every box target sits on a frame corner",
+  boxHits.every((hit) => /[┌╔]/.test(at(boxed[1]!.frame, hit.x, hit.y))),
+);
+
+// A click selects the block it lands inside and nothing when it lands between blocks:
+// the same rectangles the wheel uses, read as "inside" rather than "nearest".
+const clickedBox = boxHits[0]!;
+const insideBox = pinAt(boxHits, clickedBox.x + 2, clickedBox.y + 1);
+check(
+  `a cell inside a block selects it (got ${insideBox?.id ?? "none"})`,
+  insideBox?.id === clickedBox.id && insideBox.fx !== undefined,
+);
+const gapCell = pinAt(boxHits, clickedBox.x + clickedBox.w, clickedBox.y, 0);
+check(`a cell between blocks selects nothing (got ${gapCell?.id ?? "none"})`, gapCell === undefined);
+
+const cell = { id: "t3", x: 20, y: 6, w: 1, h: 1 };
+const onGlyph = pinAt([cell], 20, 6);
+check("a pointer on a glyph pins that glyph", onGlyph?.id === "t3" && onGlyph.fx === 0);
+check(
+  `a pinned glyph lands on the same cell after a zoom (got ${pinnedCell(onGlyph!, cell).x})`,
+  pinnedCell(onGlyph!, cell).x === 20 && pinnedCell(onGlyph!, cell).y === 6,
+);
+
+const box = { id: "t5", x: 10, y: 4, w: 24, h: 3 };
+const inside = pinAt([box], 16, 5);
+check(`a pointer inside a box pins a fraction of it (got ${inside?.fx?.toFixed(2)})`, Math.abs((inside?.fx ?? 0) - 6 / 24) < 1e-9);
+const wider = { ...box, w: 48 };
+check(
+  `the pinned point scales with the box (got ${pinnedCell(inside!, wider).x})`,
+  Math.abs(pinnedCell(inside!, wider).x - (10 + (6 / 24) * 48)) < 1e-9,
+);
+
+const far = pinAt([box], 10 + 24 + 40, 40);
+check("a pointer far from every ticket pins nothing (falls back to the selection)", far === undefined);
+const near = pinAt([{ ...box, x: 0 }, { ...box, id: "t4", x: 60 }], 58, 5);
+check(`the nearest box wins (got ${near?.id})`, near?.id === "t4");
+
+const stepped = scalePan({ x: 10, y: -6 }, 2);
+check(`the pan follows the spacing (got ${stepped.x},${stepped.y})`, stepped.x === 20 && stepped.y === -12);
+check("a broken ratio leaves the pan alone", scalePan({ x: 4, y: 4 }, Number.NaN).x === 4);
+
+// A zoom step in either direction has to keep the ticket under the pointer, and the
+// pan it produces has to be whole cells, or the ticket is drawn between columns.
+let probes = 0;
+let unanchored = 0;
+let fractional = 0;
+for (const from of ZOOM_STEPS) {
+  for (const direction of [1, -1]) {
+    const to = stepZoom(from, direction);
+    if (to === from) continue;
+    for (const hit of mapHits(tickets, { ...wide, zoom: from })) {
+      for (const fraction of [0.1, 0.5, 0.9]) {
+        const point = { x: hit.x + Math.floor(hit.w * fraction), y: hit.y + Math.floor(hit.h * fraction) };
+        const pin = pinAt(mapHits(tickets, { ...wide, zoom: from }), point.x, point.y);
+        const target = pin && mapHits(tickets, { ...wide, zoom: to }).find((entry) => entry.id === pin.id);
+        if (!pin || !target) continue;
+        const pan = panToPin(pin, target, point);
+        const landed = pinAt(mapHits(tickets, { ...wide, zoom: to, panX: pan.x, panY: pan.y }), point.x, point.y);
+        probes++;
+        if (!Number.isInteger(pan.x) || !Number.isInteger(pan.y)) fractional++;
+        if (landed?.id !== pin.id) unanchored++;
+      }
+    }
+  }
+}
+check(`every zoom step keeps the pointer's ticket (${probes} probes, ${unanchored} lost)`, probes > 0 && unanchored === 0);
+check(`the anchored pan lands on whole cells (${fractional} fractional)`, fractional === 0);
+
+console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
+process.exit(failures === 0 ? 0 : 1);

@@ -1,18 +1,78 @@
 # opencode-plugin-wayfinder
 
 Draws a [wayfinder](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/1) map as a
-dependency graph inside the opencode TUI: columns are dependency depth, glyphs are status, and the
-selected ticket shows its wiring.
+dependency graph inside the opencode TUI: the map issue is a card above the columns, columns are
+dependency depth, and every dependency is an arrow. There is one mode, and the wheel decides how much
+of a ticket shows: below `1x` a ticket is its state mark and its number, from `1x` up it is a box
+with its name, and the arrows are drawn either way.
 
 ```
- Wayfinder map: an OpenCode terminal gr…            ● 1 ready  ○ 0 blocked  × 6 done overview
+ opencode-plugin-wayfinder
 
-×          ×  ┼┼──────×──────────▣
-              ││
-×          ×──┼│
-               │
-           ×───┼
+          ┌─✓ t1: grilling──┐           ╔═● t2: prototype═╗           ┌─○ t3: grilling──┐
+          │ Map source      ├──────────▸╢ Graph layout in ╟──────────▸┤ Node contents   │
+          │ layer           ├──┐        ║ a panel         ╟──┐        │ per zoom        │
+          └─────────────────┘  │        ╚═════════════════╝  │        └─────────────────┘
+                               │                             │
+                               │        ┌─● t5: task──────┐  │        ┌─○ t4: grilling──┐
+                               └───────▸┤ Legend and help │  └───────▸┤ Refreshing the  │
+                                        └─────────────────┘           │ map from GitHub │
+                                                                      └─────────────────┘
+
+                                                                                     ┌────────────┐
+                                                                                     │   selected │
+                                                                                     │ ● ready    │
+                                                                                     │ ◐ claimed  │
+                                                                                     │ ○ blocked  │
+                                                                                     │ ✓ done     │
+                                                                                     │ ✗ dropped  │
+                                                                                     │ ◆ map      │
+                                                                                     └────────────┘
+ wheel zoom  drag pans  enter open  q close
 ```
+
+A block writes the state, the id and the type on its top border, wraps the ticket's name in its
+body, and grows a row for every line the name needs: a name is never cut. The box is wide enough
+that an average name of the map lands on two lines, and a name longer than that makes its own box
+taller instead of wider.
+
+Every arrow ends at the ticket it blocks, and a box with several blockers opens a border row for
+each one, so three blockers read as three arrows and never as one line that splits. A dependency
+that skips a column is written at its entry as `#5▸` instead of a wire: a wire around a column would
+have to travel through space that belongs to boxes it does not touch, and the detour reads as an
+outline around them.
+
+The narrowest box already holds an average name of the map in two lines, and each zoom step adds six
+columns on top of that: the wheel is the only thing that changes a box's width, and a name never
+does.
+
+## Colour
+
+Colour carries meaning, never decoration, and it says one thing: the state of a ticket. The frame is
+loud only for states that ask for something, a closed ticket is quiet, and its mark keeps the one
+colour that says how it ended:
+
+| What | Colour |
+| --- | --- |
+| ready `●` | the theme's success colour |
+| claimed `◐` | the theme's info colour |
+| blocked `○` | the theme's yellow: the one state the map asks you to move |
+| done `✓` | the theme's success colour, on a quiet frame |
+| dropped `✗` | the theme's error colour, on a quiet frame |
+| map `◆` | the accent hue |
+| the selected ticket | the accent hue on a doubled frame; its mark keeps the state colour |
+| edges | faint text |
+| the selected ticket's edges | the accent hue |
+| warnings | the theme's warning colour |
+
+The type named on the border, the id and the name of a closed ticket are plain text shades, so the
+eye sorts a block by its state before it reads anything. Selection is not a state, so a selected
+ticket keeps its own mark and only its frame changes: at the glyph level the number takes the accent
+instead. The header carries the map's title and, when the map runs past the panel, which sides it
+continues on. The card in the corner is the only key: each row copies the block it names, its mark in
+the colour of the mark and its word in the colour of the block's frame, so the key is never learned
+twice. Every colour comes from the host theme's own tokens, so the map follows the user's theme in
+both light and dark mode.
 
 ## Install
 
@@ -34,13 +94,14 @@ start screen it says so instead of opening.
 
 | Key | Action |
 | --- | --- |
-| `/wayfinder` | open the panel |
-| drag with the mouse | pan the map |
-| wheel | pan vertically |
-| `↑` `↓` `←` `→` | move the selection |
+| `/wayfinder` | open the map fullscreen |
+| click a block | select it |
+| double-click a block | open its issue in the browser |
+| drag with any button | pan the map |
+| wheel | zoom the map in and out around the pointer |
+| `↑` `↓` `←` `→` | move the selection to the block in that direction |
 | `tab` | next ready ticket (the frontier) |
 | `enter` | open the selected issue in the browser |
-| `f` | switch overview ↔ detail |
 | `r` | refresh now |
 | `q` | close |
 
@@ -54,12 +115,24 @@ as tickets, `wayfinder:<type>` labels as ticket types, the assignee as the claim
 native `blockedBy` dependencies as edges. One `gh api graphql` request per refresh; `gh` must be
 installed (it may be off `PATH`). The map refreshes every 30 seconds while the panel is open.
 
+A closed ticket shows how it ended: GitHub's `stateReason` decides between a green tick
+(`COMPLETED`) and a red cross (`NOT_PLANNED`), and the `wayfinder:cancelled` label forces the cross,
+so work dropped for reasons GitHub never heard about still reads as dropped.
+
 Read-only: the panel never claims, closes or creates issues.
 
 ## Status
 
-Working slice, verified against this repository's own map. The panel paints the frame buffer on
-every host repaint instead of building a Solid text tree, because slot claims do not re-render on
-signal changes. Not built yet: the local `.wayfinder/` markdown source, mouse, and npm publishing.
+Working slice, verified against this repository's own map. The panel opens fullscreen, fills the
+terminal, and paints the frame buffer on every host repaint instead of building a Solid text tree,
+because slot claims do not re-render on signal changes. Every cell the renderer draws carries a role,
+and `src/palette.ts` turns the role into a theme token; the plain text view ignores roles, which
+keeps the frames in `notes/` diffable. The wheel zooms in fixed steps from 0.5x to 3x around the
+ticket under the pointer: below 1x a ticket is a status mark with its number, and from 1x up it is a
+box whose border carries the state, the id and the type and whose body wraps the name. Every box on
+a map has the same width at a zoom, so two maps read the same way; the width comes from the top
+border, from two lines of an average name and from the zoom, never from a particular name, and a
+longer name makes its own box taller. A map larger than the window pans, with the header marking the
+sides where it continues. Not built yet: the local `.wayfinder/` markdown source and npm publishing.
 
 Set `WAYFINDER_DEBUG=1` to append panel events to `temp/wayfinder.log`.

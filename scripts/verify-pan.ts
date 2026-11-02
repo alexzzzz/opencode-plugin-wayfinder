@@ -4,9 +4,9 @@
  * - the grab and drag maths behind the mouse handlers.
  */
 
-import { renderDetail, renderOverview } from "../src/render.ts";
+import { mapFrame as renderMap } from "./frame.ts";
 import { frontierOf, type Ticket } from "../src/layout.ts";
-import { NO_PAN, beginGrab, dragTo, scrollPan } from "../src/pan.ts";
+import { NO_PAN, beginGrab, dragTo } from "../src/pan.ts";
 
 const tickets: Ticket[] = [
   { id: "t1", title: "Map source layer", type: "grilling", status: "closed", blockedBy: [] },
@@ -19,9 +19,9 @@ const tickets: Ticket[] = [
 const selected = [...frontierOf(tickets)][0] ?? "t1";
 const options = { width: 60, height: 16, title: "pan check", selected };
 
-const still = renderOverview(tickets, options);
-const panned = renderOverview(tickets, { ...options, panX: 12 });
-const absurd = renderOverview(tickets, { ...options, panX: 5000, panY: -5000 });
+const still = renderMap(tickets, options);
+const panned = renderMap(tickets, { ...options, panX: 12 });
+const absurd = renderMap(tickets, { ...options, panX: 5000, panY: -5000 });
 
 let failures = 0;
 const check = (label: string, ok: boolean) => {
@@ -30,7 +30,10 @@ const check = (label: string, ok: boolean) => {
 };
 
 check("panning changes the frame", still !== panned);
-check("a huge pan still leaves part of the graph on screen", /[●○◐×▣]/.test(absurd));
+// The clamp keeps every absurd offset at the same place: past the limit, more drag
+// changes nothing, which is what stops the map from being dragged into empty space.
+const absurdFar = renderMap(tickets, { ...options, panX: 9000, panY: -9000 });
+check("a huge pan is clamped rather than runaway", absurd === absurdFar);
 check("a huge pan does not throw", absurd.length > 0);
 
 const grab = beginGrab(NO_PAN, 4, 4);
@@ -41,12 +44,13 @@ check(`drag down by 2 gives pan.y 2 (got ${dragged.y})`, dragged.y === 2);
 const second = dragTo(beginGrab(dragged, 10, 10), 5, 12);
 check(`a second grab is relative to the current pan (got ${second.x},${second.y})`, second.x === 5 && second.y === 4);
 
-const detail = renderDetail(tickets, { ...options, selected: "t5" });
-const detailPanned = renderDetail(tickets, { ...options, selected: "t5", panX: 9 });
+const detail = renderMap(tickets, { ...options, selected: "t5" });
+const detailPanned = renderMap(tickets, { ...options, selected: "t5", panX: 9 });
 check("detail responds to panning", detail !== detailPanned);
 
-const scrolled = scrollPan(NO_PAN, 3);
-check(`wheel down moves the view down 6 rows (got ${scrolled.y})`, scrolled.y === 6);
+const boxed = renderMap(tickets, { ...options, selected: "t5", zoom: 2 });
+const boxedPanned = renderMap(tickets, { ...options, selected: "t5", zoom: 2, panX: 9 });
+check("the boxed view responds to panning", boxed !== boxedPanned);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

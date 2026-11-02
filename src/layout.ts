@@ -9,18 +9,35 @@
  * much of the result fits.
  */
 
-export type TicketType = "research" | "prototype" | "grilling" | "task";
+export type TicketType = "research" | "prototype" | "grilling" | "task" | "map";
 
 export interface Ticket {
   id: string;
   title: string;
   type: TicketType;
   status: "open" | "closed";
+  /**
+   * How a closed ticket ended. GitHub's `stateReason` says `NOT_PLANNED` for a ticket
+   * closed without the work; a source that cannot tell leaves it out, and the map
+   * reads a closed ticket as done.
+   */
+  outcome?: "completed" | "dropped";
   assignee?: string;
   blockedBy: string[];
+  /** The map issue this ticket is a sub-issue of; the map node has no parent. */
+  parent?: string;
   /** Set by the GitHub source; absent for local markdown. */
   url?: string;
   warnings?: string[];
+}
+
+/**
+ * What a ticket hangs off. Only blockers block: the map owns every ticket, which is
+ * true of all of them and says nothing, so containment is not an edge and does not
+ * shape the columns.
+ */
+export function upstreamOf(ticket: Ticket): string[] {
+  return ticket.blockedBy;
 }
 
 export interface Point {
@@ -46,6 +63,13 @@ export interface LayoutNode {
 export interface LayoutEdge {
   from: string;
   to: string;
+  /**
+   * A jump crosses a column. In a box map it is drawn as a label at the entry
+   * instead of a wire: a line that skips a column has to travel through the empty
+   * space of that column, and the detour reads as a bracket enclosing boxes it has
+   * nothing to do with.
+   */
+  jump?: boolean;
   points: Point[];
 }
 
@@ -54,6 +78,14 @@ export interface LayoutOptions {
   nodeH: number;
   rowGap: number;
   colGap: number;
+  /** Rows one box needs, when it differs from `nodeH`; the rows below it move down. */
+  heightOf?: (id: string) => number;
+  /**
+   * A bordered node is a frame with ports on its border. A node without a border — a
+   * mark or a label — is text, so its ports sit in the free cells on either side of it.
+   * Defaults to `nodeW > 1`.
+   */
+  bordered?: boolean;
 }
 
 export interface Layout {
@@ -66,8 +98,8 @@ export interface Layout {
   warnings: string[];
 }
 
-export const DETAIL_LAYOUT: LayoutOptions = { nodeW: 16, nodeH: 3, rowGap: 1, colGap: 6 };
-export const OVERVIEW_LAYOUT: LayoutOptions = { nodeW: 1, nodeH: 1, rowGap: 1, colGap: 10 };
+/** One cell per ticket: what the map looks like when it is zoomed out. */
+export const GLYPH_LAYOUT: LayoutOptions = { nodeW: 1, nodeH: 1, rowGap: 1, colGap: 10 };
 
 /** Longest-path layering, tolerant of cycles and of blockers that are not in the set. */
 function assignLayers(tickets: Map<string, Ticket>, warnings: string[]): Map<string, number> {
@@ -83,7 +115,7 @@ function assignLayers(tickets: Map<string, Ticket>, warnings: string[]): Map<str
     }
     state.set(id, 1);
     let depth = 0;
-    for (const blocker of tickets.get(id)!.blockedBy) {
+    for (const blocker of upstreamOf(tickets.get(id)!)) {
       if (!tickets.has(blocker)) {
         warnings.push(`unknown blocker "${blocker}" on ${id}`);
         continue;
@@ -111,7 +143,7 @@ function orderLayers(tickets: Map<string, Ticket>, layerOf: Map<string, number>,
   const preds = new Map<string, string[]>();
   const succs = new Map<string, string[]>();
   for (const ticket of tickets.values()) {
-    preds.set(ticket.id, ticket.blockedBy.filter((b) => tickets.has(b)));
+    preds.set(ticket.id, upstreamOf(ticket).filter((b) => tickets.has(b)));
     if (!succs.has(ticket.id)) succs.set(ticket.id, []);
   }
   for (const ticket of tickets.values()) {
@@ -153,74 +185,162 @@ function orderLayers(tickets: Map<string, Ticket>, layerOf: Map<string, number>,
   return layers;
 }
 
-export function layoutGraph(tickets: Ticket[], options: LayoutOptions = DETAIL_LAYOUT): Layout {
+export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const warnings: string[] = [];
   const byIdTickets = new Map(tickets.map((ticket) => [ticket.id, ticket]));
   for (const ticket of tickets) {
     for (const warning of ticket.warnings ?? []) warnings.push(`${ticket.id}: ${warning}`);
   }
 
-  const layerOf = assignLayers(byIdTickets, warnings);
+  // The map is the frame of the graph, not a node in it: it is drawn as one card above
+  // the columns, takes no column of its own, and carries no edges, because "this
+  // ticket belongs to this map" is true of every ticket on the screen.
+  const banner = tickets.filter((ticket) => ticket.type === "map");
+  const work = tickets.filter((ticket) => ticket.type !== "map");
+  const workById = new Map(work.map((ticket) => [ticket.id, ticket]));
+
+  const layerOf = assignLayers(workById, warnings);
   const layerCount = Math.max(0, ...layerOf.values());
-  const layers = orderLayers(byIdTickets, layerOf, layerCount);
+  const layers = orderLayers(workById, layerOf, layerCount);
 
   const nodes: LayoutNode[] = [];
   let x = 0;
+  // A box opens its border to a connector, so the edge lands on the frame cell and
+  // the junction reads ├ or ┤; a mark or a label has no border, so the line stops in the
+  // free cell beside it and the arrowhead goes in that cell.
+  const bordered = options.bordered ?? options.nodeW > 1;
+  const inset = bordered ? 0 : 1;
+  const heightOf = (id: string) => Math.max(1, Math.round(options.heightOf?.(id) ?? options.nodeH));
+
+  // The banner sits in the first row, and the columns start under it.
+  let layerTop = 0;
+  banner.forEach((ticket, order) => {
+    const h = heightOf(ticket.id);
+    const middle = Math.floor(h / 2);
+    nodes.push({
+      id: ticket.id,
+      layer: -1,
+      order,
+      x: order * (options.nodeW + options.colGap),
+      y: 0,
+      w: options.nodeW,
+      h,
+      inPort: { x: order * (options.nodeW + options.colGap) - inset, y: middle },
+      outPort: { x: order * (options.nodeW + options.colGap) + options.nodeW - 1 + inset, y: middle },
+    });
+    layerTop = Math.max(layerTop, h + options.rowGap);
+  });
+
   for (let depth = 0; depth < layers.length; depth++) {
+    let cursor = layerTop;
     layers[depth].forEach((id, order) => {
-      const y = order * (options.nodeH + options.rowGap);
+      const h = heightOf(id);
+      const middle = cursor + Math.floor(h / 2);
       nodes.push({
         id,
         layer: depth,
         order,
         x,
-        y,
+        y: cursor,
         w: options.nodeW,
-        h: options.nodeH,
-        inPort: { x: x - 1, y: y + Math.floor(options.nodeH / 2) },
-        outPort: { x: x + options.nodeW, y: y + Math.floor(options.nodeH / 2) },
+        h,
+        inPort: { x: x - inset, y: middle },
+        outPort: { x: x + options.nodeW - 1 + inset, y: middle },
       });
+      cursor += h + options.rowGap;
     });
     x += options.nodeW + options.colGap;
   }
 
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const edges: LayoutEdge[] = [];
+  const width = nodes.length ? Math.max(...nodes.map((n) => n.x + n.w)) : 0;
+  const height = nodes.length ? Math.max(...nodes.map((n) => n.y + n.h)) : 0;
 
   // One lane per edge inside each inter-layer gap, so parallel edges stay apart.
   // Edges are assigned in target-row order, which keeps lanes from crossing each
   // other inside the gap.
   const lanes = new Map<number, Array<{ blocker: LayoutNode; node: LayoutNode }>>();
   for (const node of nodes) {
-    for (const blockerId of byIdTickets.get(node.id)!.blockedBy) {
+    if (node.layer < 0) continue;
+    const ticket = workById.get(node.id)!;
+    for (const blockerId of upstreamOf(ticket)) {
       const blocker = byId.get(blockerId);
-      if (!blocker) continue;
+      if (!blocker || blocker.layer < 0) continue;
       const list = lanes.get(blocker.layer) ?? [];
       list.push({ blocker, node });
       lanes.set(blocker.layer, list);
     }
   }
 
+  /**
+   * A port per edge, on both borders. A single port per box merges every line that
+   * touches it into one cell, and a reader cannot tell three blockers from one: so
+   * each edge gets its own row, blockers on the left border and dependents on the
+   * right, spread from the middle of the body outwards.
+   */
+  const inPorts = new Map<string, Point>();
+  const outPorts = new Map<string, Point>();
+  const incoming = new Map<string, LayoutNode[]>();
+  const outgoing = new Map<string, LayoutNode[]>();
+  for (const list of lanes.values()) {
+    for (const { blocker, node } of list) {
+      incoming.set(node.id, [...(incoming.get(node.id) ?? []), blocker]);
+      outgoing.set(blocker.id, [...(outgoing.get(blocker.id) ?? []), node]);
+    }
+  }
+  const place = (node: LayoutNode, others: LayoutNode[], x: number, into: Map<string, Point>) => {
+    const top = node.y + 1;
+    const bottom = Math.max(top, node.y + node.h - 2);
+    const middle = Math.floor((top + bottom) / 2);
+    // Rows run top to bottom in the same order as the boxes they lead to, so two edges
+    // of one box never have to cross: the upper target leaves above the lower one.
+    const start = middle - Math.floor((others.length - 1) / 2);
+    [...others]
+      .sort((a, b) => a.y - b.y || a.x - b.x)
+      .forEach((other, index) => {
+        const row = Math.min(bottom, Math.max(top, start + index));
+        into.set(`${node.id}|${other.id}`, { x, y: row });
+      });
+  };
+  // Only a box has rows to spread across: a glyph is one cell and every wire that touches
+  // it lands on that cell, so its own in/out port is already the only honest answer.
+  if (bordered) {
+    for (const [id, blockers] of incoming) {
+      const node = byId.get(id)!;
+      place(node, blockers, node.x - inset, inPorts);
+    }
+    for (const [id, targets] of outgoing) {
+      const node = byId.get(id)!;
+      place(node, targets, node.x + node.w - 1 + inset, outPorts);
+    }
+  }
+  const portOf = (node: LayoutNode, blocker: LayoutNode): Point => inPorts.get(`${node.id}|${blocker.id}`) ?? node.inPort;
+  const exitOf = (node: LayoutNode, blocker: LayoutNode): Point => outPorts.get(`${node.id}|${blocker.id}`) ?? node.outPort;
+
   const laneCount = Math.max(1, options.colGap - 3);
+
   for (const [gap, list] of lanes) {
     list.sort((a, b) => a.node.inPort.y - b.node.inPort.y || a.blocker.inPort.y - b.blocker.inPort.y);
     list.forEach(({ blocker, node }, index) => {
       const channelX = blocker.x + options.nodeW + 1 + (index % laneCount);
+      const out = exitOf(blocker, node);
+      const exit = { x: channelX, y: out.y };
+      const port = portOf(node, blocker);
+      // A box that skips a column is a label at its entry, not a wire: the detour a wire
+      // would need runs through a column it does not belong to. A one-cell glyph has
+      // nothing to route around, so there the long line is drawn and cheap.
+      if (bordered && node.layer > blocker.layer + 1) {
+        edges.push({ from: blocker.id, to: node.id, jump: true, points: [port] });
+        return;
+      }
       edges.push({
         from: blocker.id,
         to: node.id,
-        points: [
-          blocker.outPort,
-          { x: channelX, y: blocker.outPort.y },
-          { x: channelX, y: node.inPort.y },
-          node.inPort,
-        ],
+        points: [out, exit, { x: channelX, y: port.y }, port],
       });
     });
   }
-
-  const width = nodes.length ? Math.max(...nodes.map((n) => n.x + n.w)) : 0;
-  const height = nodes.length ? Math.max(...nodes.map((n) => n.y + n.h)) : 0;
 
   return { nodes, byId, edges, layers: layers.map((ids) => ids.map((id) => byId.get(id)!)), width, height, warnings };
 }
@@ -231,6 +351,7 @@ export function frontierOf(tickets: Ticket[]): Set<string> {
   const frontier = new Set<string>();
   for (const ticket of tickets) {
     if (ticket.status !== "open" || ticket.assignee) continue;
+    if (ticket.type === "map") continue;
     const blocked = ticket.blockedBy.some((id) => byId.get(id)?.status === "open");
     if (!blocked) frontier.add(ticket.id);
   }

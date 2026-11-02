@@ -16,10 +16,10 @@ const TYPES: TicketType[] = ["research", "prototype", "grilling", "task"];
 const GRAPHQL = `query($owner:String!,$repo:String!,$n:Int!){
   repository(owner:$owner,name:$repo){
     issue(number:$n){
-      number title state url body
+      number title state stateReason url body
       subIssues(first:100){
         nodes{
-          number title state url
+          number title state stateReason url
           labels(first:20){nodes{name}}
           assignees(first:5){nodes{login}}
           blockedBy(first:30){nodes{number state}}
@@ -88,10 +88,23 @@ interface IssueNode {
   number: number;
   title: string;
   state: "OPEN" | "CLOSED";
+  /** How GitHub closed it: `NOT_PLANNED` is a ticket closed without the work. */
+  stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   url: string;
   labels: { nodes: Array<{ name: string }> };
   assignees: { nodes: Array<{ login: string }> };
   blockedBy: { nodes: Array<{ number: number; state: "OPEN" | "CLOSED" }> };
+}
+
+/**
+ * How a closed ticket ended. GitHub's `stateReason` is the default, and the
+ * `wayfinder:cancelled` label overrides it, so a ticket closed as completed by mistake
+ * can still be marked as dropped without reopening it.
+ */
+function outcomeOf(node: { state: "OPEN" | "CLOSED"; stateReason?: string | null }, labels: string[] = []): "completed" | "dropped" | undefined {
+  if (node.state !== "CLOSED") return undefined;
+  if (labels.includes("wayfinder:cancelled")) return "dropped";
+  return node.stateReason === "NOT_PLANNED" ? "dropped" : "completed";
 }
 
 export async function loadGithubMap(cwd: string, options: { mapNumber?: number } = {}): Promise<Loaded> {
@@ -113,7 +126,7 @@ export async function loadGithubMap(cwd: string, options: { mapNumber?: number }
 
   const raw = await run(gh, ["api", "graphql", "-f", `query=${GRAPHQL}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`, "-F", `n=${mapNumber}`], cwd);
   const payload = JSON.parse(raw) as {
-    data?: { repository?: { issue?: { number: number; title: string; url: string; body: string; subIssues: { nodes: IssueNode[] } } } };
+    data?: { repository?: { issue?: { number: number; title: string; state: "OPEN" | "CLOSED"; stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null; url: string; body: string; subIssues: { nodes: IssueNode[] } } } };
     errors?: Array<{ message: string }>;
   };
   if (payload.errors?.length) throw new Error(payload.errors[0]!.message);
@@ -134,16 +147,32 @@ export async function loadGithubMap(cwd: string, options: { mapNumber?: number }
     if (node.state === "OPEN" && node.assignees.nodes.length === 0 && node.blockedBy.nodes.length === 0) {
       // frontier, nothing to note
     }
+    const outcome = outcomeOf(node, labels);
     tickets.push({
       id: `gh:${node.number}`,
       title: node.title,
       type,
       status: node.state === "CLOSED" ? "closed" : "open",
+      ...(outcome ? { outcome } : {}),
       ...(node.assignees.nodes[0]?.login ? { assignee: node.assignees.nodes[0]!.login } : {}),
       blockedBy: node.blockedBy.nodes.map((blocker) => `gh:${blocker.number}`),
+      parent: `gh:${issue.number}`,
       url: node.url,
     });
   }
+
+  // The map is the root of the graph: every ticket hangs off it, and it is the only
+  // node without a parent.
+  const mapOutcome = outcomeOf(issue);
+  tickets.unshift({
+    id: `gh:${issue.number}`,
+    title: issue.title,
+    type: "map",
+    status: issue.state === "CLOSED" ? "closed" : "open",
+    ...(mapOutcome ? { outcome: mapOutcome } : {}),
+    blockedBy: [],
+    url: issue.url,
+  });
 
   const graph: MapGraph = {
     id: `gh:${issue.number}`,

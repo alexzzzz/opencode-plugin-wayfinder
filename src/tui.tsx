@@ -8,14 +8,19 @@
  *   at paint time instead of being a reactive text tree.
  */
 
-import { For, createRoot, createSignal } from "solid-js";
+import { For, createRoot, createSignal, onMount } from "solid-js";
 import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
-import { frontierOf, layoutGraph, type Ticket } from "./layout.ts";
+import { frontierOf, type Ticket } from "./layout.ts";
 import type { MapGraph } from "./map.ts";
-import { NO_PAN, beginGrab, dragTo, scrollPan, type Grab, type Pan } from "./pan.ts";
-import { renderDetail, renderOverview } from "./render.ts";
+import { NO_PAN, beginGrab, dragTo, scalePan, type Grab, type Pan } from "./pan.ts";
+import { panToPin, pinAt } from "./cursor.ts";
+import { DOUBLE_CLICK_MS, DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
+import { palette } from "./palette.ts";
+import { paintMap, mapHits } from "./render.ts";
+import { step, type Direction } from "./nav.ts";
 import { loadGithubMap } from "./source/github.ts";
+import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
 
 const NAME = "wayfinder";
 const ID = "wayfinder.tui";
@@ -47,8 +52,10 @@ interface Cell {
 
 const [snapshot, setSnapshot] = createRoot(() => createSignal<{ graph?: MapGraph; error?: string }>({}));
 const [selected, setSelected] = createRoot(() => createSignal<string | undefined>(undefined));
-const [view, setView] = createRoot(() => createSignal<"overview" | "detail">("overview"));
 const [pan, setPan] = createRoot(() => createSignal<Pan>(NO_PAN));
+const [zoom, setZoom] = createRoot(() => createSignal<number>(DEFAULT_ZOOM));
+/** Terminal rows, read once the renderer has measured itself and again on every resize. */
+const [terminalHeight, setTerminalHeight] = createRoot(() => createSignal(0));
 
 let context: Plugin.Context | undefined;
 let panelInput: PanelInput | undefined;
@@ -57,6 +64,12 @@ let repaint: (() => void) | undefined;
 let detachKeys: (() => void) | undefined;
 let timerStarted = false;
 let drag: Grab | undefined;
+/** A press that may still turn into a click: where it started, what was under it, and whether it travelled. */
+let press: Press | undefined;
+/** The previous click, for the double-click that opens a ticket. */
+let lastClick: Click | undefined;
+/** The panel rectangle from the last paint: the wheel needs it to find the pointer's cell. */
+let painted: { width: number; height: number; x: number; y: number } | undefined;
 
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
@@ -91,13 +104,35 @@ function currentId(): string | undefined {
   return [...frontierOf(tickets())][0];
 }
 
-function move(delta: number) {
+/**
+ * The view options for the cells on screen. The panel rectangle comes from the last paint
+ * and the offsets from the live signals, so a cell means the same thing after a pan or a
+ * zoom, whether a click or an arrow key asks.
+ */
+function mapOptions() {
+  const graph = snapshot().graph;
+  const size = painted;
+  if (!graph || !size) return undefined;
+  return {
+    width: size.width,
+    height: size.height,
+    title: graph.title,
+    selected: selected() ?? currentId() ?? "",
+    panX: pan().x,
+    panY: pan().y,
+    zoom: zoom(),
+  };
+}
+
+/** Arrow keys walk the map as it is drawn: the block that way, not the next id. */
+function move(direction: Direction) {
   const list = tickets();
-  if (!list.length) return;
-  const ids = layoutGraph(list, { nodeW: 1, nodeH: 1, rowGap: 1, colGap: 10 }).nodes.map((node) => node.id);
-  const anchor = selected() ?? currentId() ?? ids[0]!;
-  const index = Math.max(0, ids.indexOf(anchor));
-  setSelected(ids[(index + delta + ids.length) % ids.length]);
+  const options = mapOptions();
+  const anchor = selected() ?? currentId();
+  if (!list.length || !options || !anchor) return;
+  const next = step(mapHits(list, options), anchor, direction);
+  if (!next) return;
+  setSelected(next);
   repaint?.();
 }
 
@@ -110,8 +145,9 @@ function nextFrontier() {
   repaint?.();
 }
 
-function openSelected() {
-  const ticket = tickets().find((entry) => entry.id === (selected() ?? currentId()));
+/** Open a ticket the way `Enter` does: the browser for GitHub, nothing yet for local. */
+function openTicket(id: string | undefined) {
+  const ticket = tickets().find((entry) => entry.id === id);
   if (!ticket?.url) return;
   const command =
     process.platform === "win32"
@@ -126,22 +162,122 @@ function openSelected() {
   }
 }
 
+function openSelected() {
+  openTicket(selected() ?? currentId());
+}
+
+/**
+ * The ticket under a screen cell. The panel rectangle comes from the last paint and the
+ * offsets from the live signals, so a cell means the same thing after a pan or a zoom.
+ * Only a cell inside a ticket counts: a click next to a box selects nothing.
+ */
+function ticketAt(x: number, y: number): string | undefined {
+  const graph = snapshot().graph;
+  const size = painted;
+  const options = mapOptions();
+  if (!graph || !size || !options) return undefined;
+  const pin = pinAt(mapHits(graph.tickets, options), x - size.x, y - size.y);
+  return pin?.fx === undefined ? undefined : pin.id;
+}
+
+/**
+ * Select a ticket without moving the map under the pointer. A map wider than the panel is
+ * laid out centred on the selection, so a plain `setSelected` would scroll the block the
+ * user just clicked away from the cursor, and the second click of a double click would
+ * land on something else. The compensating pan is the distance the block moved.
+ */
+function selectTicket(id: string) {
+  const graph = snapshot().graph;
+  const size = painted;
+  const previous = selected() ?? currentId() ?? id;
+  const offset = pan();
+  setSelected(id);
+  if (graph && size) {
+    const base = { width: size.width, height: size.height, title: graph.title, panX: offset.x, panY: offset.y, zoom: zoom() };
+    const before = mapHits(graph.tickets, { ...base, selected: previous }).find((hit) => hit.id === id);
+    const after = mapHits(graph.tickets, { ...base, selected: id }).find((hit) => hit.id === id);
+    if (before && after && (before.x !== after.x || before.y !== after.y)) {
+      setPan({ x: offset.x + (before.x - after.x), y: offset.y + (before.y - after.y) });
+    }
+  }
+  repaint?.();
+}
+
 function closePanel() {
   panelInput = undefined;
+  painted = undefined;
   context?.ui.panel.close();
   repaint?.();
 }
 
+/**
+ * Wheel zoom. The ticket under the pointer stays under it: the pin is a fraction
+ * of the ticket's box, so it scales with the box, and a pointer that is near no
+ * ticket falls back to keeping the pan relative to the spacing.
+ *
+ * The handlers sit on the spacer lines and on their parent box, and the host
+ * bubbles a mouse event up the tree, so the notch is stopped here: without this
+ * one wheel step arrives twice and the zoom jumps two steps.
+ */
+function zoomAt(event: {
+  x: number;
+  y: number;
+  stopPropagation?: () => void;
+  scroll?: { direction: "up" | "down" | "left" | "right"; delta: number };
+}) {
+  // The host reports every notch as delta 1; the wheel direction is the signal.
+  const direction = event.scroll?.direction;
+  if (direction !== "up" && direction !== "down") return;
+  event.stopPropagation?.();
+  const before = zoom();
+  const next = stepZoom(before, direction === "up" ? 1 : -1);
+  if (next === before) return;
+
+  const graph = snapshot().graph;
+  const size = painted;
+  if (!graph || !size) {
+    setZoom(next);
+    repaint?.();
+    return;
+  }
+
+  const base = { width: size.width, height: size.height, title: graph.title, selected: selected() ?? currentId() ?? "" };
+  const pointer = { x: event.x - size.x, y: event.y - size.y };
+  const current = mapHits(graph.tickets, { ...base, zoom: before, panX: pan().x, panY: pan().y });
+  const pin = pinAt(current, pointer.x, pointer.y);
+  const target = pin && mapHits(graph.tickets, { ...base, zoom: next }).find((hit) => hit.id === pin.id);
+
+  setZoom(next);
+  if (!pin || !target) {
+    setPan((offset) => scalePan(offset, next / before));
+  } else {
+    setPan(panToPin(pin, target, pointer));
+  }
+  repaint?.();
+}
+
+/** The keys the map uses while it is open; every other key belongs to the host. */
+const MAP_KEYS = new Set(["up", "left", "down", "right", "tab", "return", "enter", "r", "q", "escape"]);
+
 function handleKey(event: KeyEvent) {
   if (!panelInput) return;
-  switch (String((event as { name?: string }).name ?? "")) {
+  const name = String((event as { name?: string }).name ?? "");
+  if (!MAP_KEYS.has(name)) return;
+  // The map owns the keys it uses while it is open. Without this the host also reads an
+  // arrow key as focus navigation, moves the caret to the composer, and the next `q`
+  // types into the prompt instead of closing the map: the renderer runs global keypress
+  // handlers first and honours `preventDefault`, so claiming the key here is enough.
+  event.preventDefault();
+  event.stopPropagation();
+  // Belt and braces: if the host read the same key first and handed focus to the composer,
+  // the next plain key would land there, so the map takes focus back on every key it uses.
+  panelInput.focus();
+  switch (name) {
     case "up":
     case "left":
-      move(-1);
-      return;
     case "down":
     case "right":
-      move(1);
+      move(name);
       return;
     case "tab":
       nextFrontier();
@@ -149,10 +285,6 @@ function handleKey(event: KeyEvent) {
     case "return":
     case "enter":
       openSelected();
-      return;
-    case "f":
-      setView((mode) => (mode === "overview" ? "detail" : "overview"));
-      repaint?.();
       return;
     case "r":
       void refresh();
@@ -183,13 +315,13 @@ function buildFrame(width: number, height: number): Cell[][] {
     return cells;
   }
 
-  const options = { width, height, title: graph.title, selected: selected() ?? currentId() ?? "", panX: pan().x, panY: pan().y };
-  const rendered = view() === "detail" ? renderDetail(graph.tickets, options) : renderOverview(graph.tickets, options);
-  const rows = rendered.split("\n");
+  const options = { width, height, title: graph.title, selected: selected() ?? currentId() ?? "", panX: pan().x, panY: pan().y, zoom: zoom() };
+  const painted = paintMap(graph.tickets, options);
+  const color = palette(theme);
   return Array.from({ length: height }, (_, row) =>
     Array.from({ length: width }, (_, column) => ({
-      ch: rows[row]?.[column] ?? " ",
-      fg: theme.text.base,
+      ch: painted.rows[row]?.[column] ?? " ",
+      fg: color[painted.roles[row]?.[column] ?? "chrome"],
       bg: theme.background.base,
     })),
   );
@@ -197,27 +329,52 @@ function buildFrame(width: number, height: number): Cell[][] {
 
 function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }) {
   panelInput = props.input;
+  // The map takes the keyboard as it opens, not only when the mouse lands on it: a
+  // panel that starts unfocused sends its first keystroke to the composer.
+  onMount(() => props.input.focus());
 
   // Panning is a grab: the drag start stores the offset, and every move adds the
   // distance travelled. The handlers sit on the spacer lines too, because a hit
   // test hits the topmost renderable, and those lines cover the panel.
+  //
+  // A press that never travels is a click: it selects the block under the pointer on
+  // release, and a second click on the same block within the double-click window opens
+  // it, which is what `Enter` does. A press that travels is a pan and selects nothing.
   const mouse = {
-    onMouseDown: (event: { x: number; y: number }) => {
+    onMouseDown: (event: { x: number; y: number; button?: number }) => {
+      // Any button grabs and pans: a map has no context menu, so a right drag that does
+      // nothing reads as broken. Only the left button can start a click, though, so a
+      // right press never selects and never opens.
       drag = beginGrab(pan(), event.x, event.y);
       props.input.focus();
+      const left = event.button === undefined || event.button === 0;
+      press = left
+        ? { x: event.x, y: event.y, id: ticketAt(event.x, event.y), moved: false }
+        : undefined;
     },
     onMouseDrag: (event: { x: number; y: number }) => {
       if (!drag) return;
+      if (press && (Math.abs(event.x - press.x) > DRAG_CELLS || Math.abs(event.y - press.y) > DRAG_CELLS)) {
+        press.moved = true;
+      }
+      // A drag of any button breaks a pending double click: the pointer left the block,
+      // and the next press is a fresh start rather than a second click.
+      if (Math.abs(event.x - drag.x) > DRAG_CELLS || Math.abs(event.y - drag.y) > DRAG_CELLS) {
+        lastClick = undefined;
+      }
       setPan(dragTo(drag, event.x, event.y));
       repaint?.();
     },
     onMouseUp: () => {
       drag = undefined;
+      const click = press;
+      press = undefined;
+      const result = resolveClick(click, lastClick, Date.now());
+      lastClick = result.last;
+      if (result.select) selectTicket(result.select);
+      if (result.open) openTicket(result.open);
     },
-    onMouseScroll: (event: { scroll?: { delta: number } }) => {
-      setPan((current) => scrollPan(current, event.scroll?.delta ?? 0));
-      repaint?.();
-    },
+    onMouseScroll: zoomAt,
   };
 
   return (
@@ -229,6 +386,7 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       {...mouse}
       renderAfter={function (this: Paintable, buffer: OptimizedBuffer) {
         if (this.width <= 0 || this.height <= 0) return;
+        painted = { width: this.width, height: this.height, x: this.screenX, y: this.screenY };
         const cells = buildFrame(this.width, this.height);
         for (let row = 0; row < cells.length; row++) {
           for (let column = 0; column < cells[row]!.length; column++) {
@@ -253,9 +411,22 @@ export default {
       width?: number;
       height?: number;
       requestRender?: () => void;
+      on?: (event: string, handler: () => void) => void;
+      off?: (event: string, handler: () => void) => void;
       keyInput?: { on?: (event: string, handler: (event: KeyEvent) => void) => void; off?: (event: string, handler: (event: KeyEvent) => void) => void };
     };
+
+    // Setup runs before the renderer has measured the terminal, so the row count is
+    // read again on every resize and on every repaint instead of being frozen here.
+    const syncHeight = () => {
+      const rows = renderer.height;
+      if (typeof rows === "number" && rows > 0) setTerminalHeight(rows);
+    };
+    syncHeight();
+    renderer.on?.("resize", syncHeight);
+
     repaint = () => {
+      syncHeight();
       try {
         renderer.requestRender?.();
       } catch {
@@ -274,11 +445,16 @@ export default {
       (timer as { unref?: () => void }).unref?.();
     }
 
-    const panelHeight = Math.max(12, Math.min(30, (renderer.height ?? 32) - 2));
-
     const panel = ctx.ui.slot({
       append: "session.panel",
-      render: (input) => (input.name === NAME ? <Panel input={input} ctx={ctx} height={panelHeight} /> : null),
+      render: (input) => {
+        // Fullscreen gets the whole view; the two rows left alone are the host's own
+        // chrome, which stays outside the panel whatever the presentation. A panel
+        // keeps the height it has always had, because it shares the view with the chat.
+        const rows = Math.max(12, (terminalHeight() || 32) - 2);
+        const height = input.presentation === "fullscreen" ? rows : Math.min(30, rows);
+        return input.name === NAME ? <Panel input={input} ctx={ctx} height={height} /> : null;
+      },
     });
 
     const commands = ctx.ui.slot({
@@ -296,7 +472,8 @@ export default {
               slash: { name: "wayfinder" },
               run: () => {
                 setPan(NO_PAN);
-                const opened = ctx.ui.panel.open(NAME, { presentation: "panel" });
+                setZoom(DEFAULT_ZOOM);
+                const opened = ctx.ui.panel.open(NAME, { presentation: "fullscreen" });
                 if (!opened) {
                   ctx.ui.toast.show({ variant: "info", message: "Open a session first: the map lives in a session panel" });
                 }
@@ -313,6 +490,7 @@ export default {
     return () => {
       panel();
       commands();
+      renderer.off?.("resize", syncHeight);
       detachKeys?.();
       detachKeys = undefined;
       context = undefined;

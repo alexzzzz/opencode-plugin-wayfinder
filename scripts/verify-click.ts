@@ -1,0 +1,71 @@
+/**
+ * Checks the click state machine without a terminal:
+ * - one release selects the block under it and records the click;
+ * - the bubbled duplicate of that release keeps the record, which is the bug that made a
+ *   double click select twice and open nothing;
+ * - a second click on the same block inside the window opens it;
+ * - a second click after the window, on another block, or after a pan does not.
+ */
+
+import { DOUBLE_CLICK_MS, resolveClick, type Click, type Press } from "../src/click.ts";
+
+let failures = 0;
+const check = (label: string, ok: boolean) => {
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${label}`);
+};
+
+const press = (id?: string, moved = false): Press => ({ x: 10, y: 4, id, moved });
+
+// A click on a block selects it and remembers it.
+const first = resolveClick(press("t3"), undefined, 1000);
+check(`a click selects its block (got ${first.select})`, first.select === "t3");
+check(`a click is remembered (got ${first.last?.id} at ${first.last?.at})`, first.last?.id === "t3" && first.last.at === 1000);
+check("a click opens nothing", first.open === undefined);
+
+// The same release arrives again as the event bubbles out of the spacer line: it must not
+// clear the record, or the next click looks like a first click.
+const duplicate = resolveClick(undefined, first.last, 1000);
+check(`the bubbled duplicate keeps the record (got ${duplicate.last?.id ?? "none"})`, duplicate.last?.id === "t3");
+check("the bubbled duplicate selects and opens nothing", duplicate.select === undefined && duplicate.open === undefined);
+
+// A second click on the same block inside the window opens it.
+const second = resolveClick(press("t3"), resolveClick(undefined, first.last, 1100).last, 1200);
+check(`the second click opens the block (got ${second.open})`, second.open === "t3");
+check("the second click also keeps the selection", second.select === "t3");
+check("the pair is spent after it opens", second.last === undefined);
+
+// A slow second click is a fresh first click.
+const slow = resolveClick(press("t3"), first.last, 1000 + DOUBLE_CLICK_MS + 1);
+check(`a click after the window only selects (got open ${slow.open ?? "none"})`, slow.open === undefined && slow.select === "t3");
+
+// A click on another block does not open the first.
+const other = resolveClick(press("t4"), first.last, 1100);
+check(`a click on another block opens nothing (got ${other.open ?? "none"})`, other.open === undefined && other.select === "t4");
+
+// A drag and a click on empty space both break the pair.
+const afterDrag = resolveClick(press("t3", true), first.last, 1100);
+check("a press that travelled selects nothing", afterDrag.select === undefined && afterDrag.last === undefined);
+const afterEmpty = resolveClick(press(undefined), first.last, 1100);
+check("a click on empty space selects nothing", afterEmpty.select === undefined && afterEmpty.last === undefined);
+const emptyDuplicate = resolveClick(undefined, afterDrag.last, 1100);
+check("the duplicate of a pan keeps nothing", emptyDuplicate.last === undefined);
+
+// A triple click: the third release after an open starts over instead of opening twice.
+const third = resolveClick(press("t3"), second.last, 1300);
+check(`a third click selects again (got ${third.select}, open ${third.open ?? "none"})`, third.select === "t3" && third.open === undefined);
+
+// The whole sequence with the duplicate after every release, as the panel sees it.
+let last: Click | undefined;
+const releases: Press[] = [press("t9"), press("t9"), press("t9", true)];
+const outcomes: Array<string | undefined> = [];
+for (const release of releases) {
+  const resolved = resolveClick(release, last, 2000);
+  last = resolved.last;
+  outcomes.push(resolved.open);
+  last = resolveClick(undefined, last, 2000).last;
+}
+check(`duplicates do not break a real double click (got ${outcomes.map((id) => id ?? "-").join(", ")})`, outcomes[0] === undefined && outcomes[1] === "t9" && outcomes[2] === undefined);
+
+console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
+process.exit(failures === 0 ? 0 : 1);

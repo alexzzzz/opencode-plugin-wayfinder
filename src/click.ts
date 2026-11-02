@@ -1,0 +1,52 @@
+/**
+ * The mouse click state machine, kept out of the TUI so it can be checked without a
+ * terminal: a release resolves to a selection, an opening, or nothing, and it says what
+ * to remember for the next release.
+ *
+ * The handlers sit on the panel and on the spacer lines inside it, and a mouse event
+ * bubbles, so every release is resolved twice. The second call carries no press, and it
+ * must return the stored click untouched: clearing it there is what made a double click
+ * select twice and open nothing.
+ */
+
+/** A press that may still become a click: where it started and what was under it. */
+export interface Press {
+  x: number;
+  y: number;
+  /** The ticket under the press, if the press landed inside one. */
+  id?: string;
+  /** True once the pointer travelled far enough to be a pan. */
+  moved: boolean;
+}
+
+/** The last click, for the double click. */
+export interface Click {
+  id: string;
+  at: number;
+}
+
+export interface Resolution {
+  /** Ticket the release selects. */
+  select?: string;
+  /** Ticket the release opens, because it is the second click on the same block. */
+  open?: string;
+  /** The click to remember; absent when the pair is broken. */
+  last?: Click;
+}
+
+/** How close two clicks on one block have to be to count as a double click. */
+export const DOUBLE_CLICK_MS = 450;
+
+/** How far a press may travel and still be a click rather than a pan, in cells. */
+export const DRAG_CELLS = 1;
+
+export function resolveClick(press: Press | undefined, last: Click | undefined, now: number): Resolution {
+  // A bubbled duplicate of the release that already resolved: keep what it recorded.
+  if (!press) return { last };
+  // A pan, or a press that landed on no ticket, breaks the pair.
+  if (press.moved || !press.id) return {};
+  if (last?.id === press.id && now - last.at <= DOUBLE_CLICK_MS) {
+    return { select: press.id, open: press.id };
+  }
+  return { select: press.id, last: { id: press.id, at: now } };
+}

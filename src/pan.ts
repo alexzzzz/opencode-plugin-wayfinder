@@ -26,6 +26,11 @@ export function dragTo(grab: Grab, x: number, y: number): Pan {
   return { x: grab.pan.x + (x - grab.x), y: grab.pan.y + (y - grab.y) };
 }
 
-export function scrollPan(pan: Pan, delta: number, step = 2): Pan {
-  return { x: pan.x, y: pan.y + delta * step };
+/**
+ * Keeps roughly the same slice of the graph on screen when the zoom changes:
+ * the offset is measured in cells, so it moves with the spacing.
+ */
+export function scalePan(pan: Pan, ratio: number): Pan {
+  if (!Number.isFinite(ratio) || ratio <= 0) return pan;
+  return { x: Math.round(pan.x * ratio), y: Math.round(pan.y * ratio) };
 }

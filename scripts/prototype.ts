@@ -1,18 +1,28 @@
 /**
  * Prototype harness: a synthetic 40-ticket wayfinder map rendered at the sizes a
- * real panel gets. Run with `bun scripts/prototype.ts`.
+ * real panel gets, at the zoom steps that change what a ticket shows. Run with
+ * `bun scripts/prototype.ts`.
  */
 
-import { renderDetail, renderOverview } from "../src/render.ts";
+import { renderMap } from "../src/render.ts";
 import type { Ticket, TicketType } from "../src/layout.ts";
 
-const T = (id: string, title: string, type: TicketType, status: Ticket["status"], blockedBy: string[] = [], assignee?: string): Ticket => ({
+const T = (
+  id: string,
+  title: string,
+  type: TicketType,
+  status: Ticket["status"],
+  blockedBy: string[] = [],
+  assignee?: string,
+  outcome?: Ticket["outcome"],
+): Ticket => ({
   id,
   title,
   type,
   status,
   blockedBy,
   assignee,
+  outcome,
 });
 
 const tickets: Ticket[] = [
@@ -26,7 +36,7 @@ const tickets: Ticket[] = [
   T("t007", "Section parser for map.md", "task", "open", ["t001", "t004"]),
   T("t008", "Issue fetcher over GraphQL", "task", "open", ["t001"]),
   T("t009", "Sub-issue traversal", "task", "closed", ["t001"]),
-  T("t010", "Frontier computation", "grilling", "closed", ["t004"]),
+  T("t010", "Frontier computation", "grilling", "closed", ["t004"], undefined, "dropped"),
   T("t011", "Warnings for lost blockers", "grilling", "open", ["t004"]),
 
   T("t012", "Node contents per zoom", "grilling", "open", ["t006"]),
@@ -66,23 +76,18 @@ const tickets: Ticket[] = [
 const selected = "t006";
 const title = "wayfinder map · opencode-plugin-wayfinder";
 
+// The map is a card above the columns, as in a real map.
+const root: Ticket = { id: "m001", title, type: "map", status: "open", blockedBy: [] };
+const rooted = tickets.map((ticket) => ({ ...ticket, parent: root.id }));
+const graph = [root, ...rooted];
+
 const frames: Array<[string, string]> = [
-  [
-    "overview · panel 80x30",
-    renderOverview(tickets, { width: 80, height: 30, title, selected }),
-  ],
-  [
-    "overview · fullscreen 150x45",
-    renderOverview(tickets, { width: 150, height: 45, title, selected }),
-  ],
-  [
-    "detail · panel 80x30",
-    renderDetail(tickets, { width: 80, height: 30, title, selected }),
-  ],
-  [
-    "detail · narrow 62x24",
-    renderDetail(tickets, { width: 62, height: 24, title, selected }),
-  ],
+  ["glyphs · panel 80x30 · 0.5x", renderMap(graph, { width: 80, height: 30, title, selected, zoom: 0.5 })],
+  ["glyphs · fullscreen 150x45 · 0.75x", renderMap(graph, { width: 150, height: 45, title, selected, zoom: 0.75 })],
+  ["boxes · panel 80x30 · 1x", renderMap(graph, { width: 80, height: 30, title, selected })],
+  ["boxes · panel 80x30 · 1.5x", renderMap(graph, { width: 80, height: 30, title, selected, zoom: 1.5 })],
+  ["boxes · panel 80x30 · 3x", renderMap(graph, { width: 80, height: 30, title, selected, zoom: 3 })],
+  ["boxes · fullscreen 150x45 · 2x", renderMap(graph, { width: 150, height: 45, title, selected, zoom: 2 })],
 ];
 
 for (const [label, frame] of frames) {

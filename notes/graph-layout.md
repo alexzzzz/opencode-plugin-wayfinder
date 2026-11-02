@@ -30,53 +30,114 @@ layer, reindex, then sweep from the last layer back using successors, alternatin
 keep their previous order, so the picture is stable between refreshes instead of reshuffling on
 every redraw.
 
-**Edge routing.** Edges leave the right side of a node and enter the left side of its dependent.
-Each inter-layer gap holds a few vertical lanes; edges are assigned to lanes in target-row order,
-which keeps lanes from crossing each other inside the gap. Cells hold a bitmask of the lines passing
-through them and render as the matching glyph (`┼`, `├`, `─`, …), so crossings and junctions appear
-without special cases.
+**Edge routing.** Edges leave the right side of a node and enter the left side of its dependent. Each
+edge gets its own row on both borders: blockers enter at rows of their own, dependents leave at rows
+of their own, placed top to bottom in the order of the boxes they lead to, so two edges of one box
+never cross and a box with three blockers reads as three arrows instead of one line that splits. The
+port is the border cell itself, so a connector that lands turns the frame into `├` or `┤` (and `╟` or
+`╢` on the selected box); a glyph is one cell and its own port, so the line stops in the cell beside
+it and the arrowhead goes in that cell, touching the mark. Each inter-layer gap holds one lane per
+edge that crosses it, and the gap is widened to hold them, so two wires never share a cell and a
+junction never lies about a connection. Cells hold a bitmask of the lines passing through them and
+render as the matching glyph (`┼`, `├`, `─`, …), so crossings and junctions appear without special
+cases.
 
-**Two views.**
+A box grows a row for every edge that meets it, up to the height its name needs; that height is what
+lets the ports stay apart. A dependency that skips a column is not a wire at all: it is written at its
+entry as `#5▸`, on the row where it would have entered. A wire around a column has to travel through
+space that belongs to boxes it does not touch, and on a real map those detours read as outlines drawn
+around unrelated work.
 
-- *Overview*: one glyph per ticket, columns are dependency depth. `●` frontier, `◐` claimed,
-  `○` blocked, `×` closed, `▣` selected.
-- *Detail*: the selected ticket in the middle, its blockers on the left, its dependents on the right,
-  three columns of boxes joined by a bus, with `+N more` when the column overflows.
+**One map, detail by zoom.**
 
-## What the frames show, and what failed
+- Columns are dependency depth; the mark is the state: `●` frontier, `◐` claimed, `○` blocked,
+  `✓` closed as done, `✗` closed without the work, `◆` the map itself. Selection is not a state, so
+  it gets no mark: the selected box wears the accent on a doubled frame and the selected glyph takes
+  the accent on its number.
+- From 1x the map draws each ticket as a box: the frame in the state's colour, and on the top border
+  the state, the id and the type (`✓ #4: grilling`); the body holds the name and the claim, and a
+  name is never cut — it takes the rows it needs and the box grows. The box width is set by the
+  widest top border, by two lines of an average name of the map, and by the zoom; never by a
+  particular name, so two maps read the same way and one long name does not widen a column. Below 1x
+  a ticket is one mark, and the arrows stay drawn at every level: a reader who zooms out to see the
+  whole graph still has to see who blocks whom. The wheel moves between the levels, so one mode
+  answers both "what can I take now" and "what is this".
+- A closed ticket goes quiet: its frame is as faint as the wires, its name is muted, and only the
+  mark keeps a colour — green for done, red for dropped. Finished work stops pulling the eye while
+  still saying how it ended.
+- Below 1x a ticket is one mark and its number (`✓ #4`), and the arrows stay drawn: a reader who
+  zooms out to see the whole graph still has to see who blocks whom, and be able to say which ticket
+  is which without zooming back in. The gaps widen to hold one lane per edge, so two wires do not
+  share a cell; a dense map still pays for this in crossings — 40 tickets and 55 edges is more than a
+  grid of labels can carry — so the box map is the one meant for reading and this one for finding
+  your way around. The wheel moves between the levels, so one mode answers both "what can I take
+  now" and "what is this".
 
-The first attempt drew every edge in the overview. At 40 tickets and about 55 edges the result was a
-hairball: lanes merged into `┼┼` clusters, long horizontal runs passed through the rows of unrelated
-nodes, and the picture stopped answering "how is it wired" while also obscuring "what can I take
-now". Dropping closed-to-closed edges and then all edges touching a closed ticket helped, but the
-remaining open subgraph was still dense.
+## What the frames show
 
-What worked was separating the two questions:
+Every dependency is drawn once the tickets are boxes, so the whole wiring is visible without moving
+the selection: a short arrow where the columns are adjacent, a `#5▸` label at the entry where the
+dependency skips a column. The cost is measured: at 40 tickets and about 55 edges the lanes still
+merge into `┼┼` clusters, which is the ceiling of this design — a map that dense reads better as a
+state grid with one detail opened than as one picture. The selected ticket still reads first, because
+its box is drawn double, its own edges take the accent hue, and the view centres on it when the graph
+is wider than the panel.
 
-- the **overview** keeps the shape (depth columns, status glyphs) and draws **only the selected
-  ticket's own edges**; selection changes the wiring on screen;
-- the **detail** view draws the full local neighbourhood at readable size.
+Drawing only the selected ticket's own edges was the cleaner picture, but it hid the wiring until the
+selection walked over it, and one visible edge on a 7-edge map is indistinguishable from a map with no
+edges at all.
 
-This is a deliberate reduction of the "full pan/zoom node-link graph" idea. The measurement behind it
-is in the frames: a 40-node map with every edge does not fit a 80×30 panel at a legible density, and
-the panel is where the map is looked at most of the time. Pan/zoom can still be added on top of the
-overview later without changing the layout engine.
+## The map is a card, not a node
+
+The map issue was a node of its own, type `map`, connected to every ticket, because every ticket
+belongs to it. On a real map that containment outnumbers the real dependencies: 17 lines saying
+"belongs to this map", which is true of every box on the screen and therefore says nothing. It is
+drawn as a card above the columns instead, with no column of its own and no wires, so the columns
+start at the first ticket and the picture is only the dependencies. The status counts in the header
+skip the map, which is never ready, claimed, blocked or done.
 
 ## Fitting and clipping
 
-- Height is not given by the panel input; the renderer takes it from the renderable after layout and
-  clips rows against it, because `renderBefore` drawing is not clipped by the host.
+- The panel input carries the width, not the height, and setup runs before the renderer has
+  measured the terminal. The panel therefore takes its row count from the renderer, re-read on a
+  resize and on every repaint, which is what makes a fullscreen map cover the screen instead of
+  stopping at a guessed 30 rows.
+- Every box of a map has the same width. It comes from the widest top border (`✓ #16: prototype`),
+  from two lines of an average name of the map, and from the zoom: the floor is the larger of the
+  first two, and each zoom step adds six columns. A name longer than the width makes its own box
+  taller, a row per line, and no name is ever cut.
+- The gap between columns is travel, not style: it stays as narrow as its lanes allow, and holds one
+  lane per edge that crosses it.
+- A map wider or taller than the panel is not squeezed to fit: it pans, and the header
+  marks the sides where the rest of it continues (`▲▼◄►` beside the zoom factor).
+- Rows are dealt the same way: the stack of boxes in the tallest column sets the height, the gaps
+  grow by a row or two when the panel has room, and the graph is centred in what is left.
+- An edge that skips layers is written as a label at its entry instead of a wire, so nothing has to
+  find a free row under a blocker of a different height.
 - The overview centres on the selection and clamps its offset, so a graph wider than the panel pans
   with the cursor instead of being cut at the left edge.
-- The header degrades: full status counts at 96+ columns, compact counts below that, and the title is
-  clipped to whatever room is left.
+- An arrow key walks the map as it is drawn: the block on that side of the selection wins, a block in
+  the same row or column beats a diagonal one that starts closer, and an empty side leaves the
+  selection where it is rather than wrapping to the far end of the map.
+- The header is the title and the view state: the sides the map continues on and the zoom factor.
+  Counts left it because the card already names every state and a second key across the top competed
+  with the map for the first thing the eye lands on.
+- The key is a small card in the bottom-right corner, one state per row, drawn last so it sits on top
+  of the map. Each row copies the block it names: the mark takes the colour the map paints that mark,
+  and the word takes the colour of the block's frame, so a finished ticket reads as quietly here as on
+  the map. Selection has no mark of its own, so its row is the word alone in the accent. The card
+  never touches the footer, keeps a clear row under the header, and a short panel drops
+  the `selected` and `map` rows before it drops a status, then drops the card entirely rather than
+  squeeze the map. A check that reads the map must skip the card's cells: the map is pannable, so a
+  ticket behind the card is off the visible map rather than truncated. Warnings share the warning row
+  to the left of the card.
 - Boxes erase their own interior before their title is drawn, which is what keeps edges from showing
   through a node (the quirk recorded in #2).
 
 ## Left for the ticket that owns it
 
-- Node contents at each zoom level, the glyph vocabulary, and whether the type letter belongs in the
-  title: [#6](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/6).
+- The glyph vocabulary is settled in [#6](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/6);
+  the zoom levels now decide between a glyph and a titled box.
 - Real data instead of the synthetic map: [#4](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/4)
   settled the source layer, the fetcher is not written yet.
 - Keys, focus and refresh: [#7](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/7).

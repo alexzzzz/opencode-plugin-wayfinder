@@ -5,7 +5,7 @@
 
 import { loadGithubMap } from "../src/source/github.ts";
 import { frontierOf } from "../src/layout.ts";
-import { renderDetail, renderOverview } from "../src/render.ts";
+import { renderMap } from "../src/render.ts";
 
 const cwd = process.argv[2] ?? process.cwd();
 const { graph, gh } = await loadGithubMap(cwd);
@@ -19,9 +19,9 @@ console.log(`decisions: ${graph.decisions.length}  fog: ${graph.fog.length}  out
 console.log(`warnings:  ${graph.warnings.join("; ") || "(none)"}`);
 
 const options = { width: 113, height: 32, title: graph.title, selected };
-console.log("\n=== overview ===");
-console.log(renderOverview(graph.tickets, options));
-console.log("\n=== detail ===");
-console.log(renderDetail(graph.tickets, options));
-console.log("\n=== detail panned down 6 ===");
-console.log(renderDetail(graph.tickets, { ...options, panY: -6 }));
+console.log("\n=== map 1x ===");
+console.log(renderMap(graph.tickets, options));
+console.log("\n=== map 2x ===");
+console.log(renderMap(graph.tickets, { ...options, zoom: 2 }));
+console.log("\n=== map 2x panned down 6 ===");
+console.log(renderMap(graph.tickets, { ...options, zoom: 2, panY: -6 }));
