@@ -86,6 +86,11 @@ export interface LayoutOptions {
    * Defaults to `nodeW > 1`.
    */
   bordered?: boolean;
+  /**
+   * Columns reserved right after a bordered box's exit for the outgoing reference it
+   * writes there (`#397▸`), before the lanes start. Zero leaves the gap to the wires.
+   */
+  lead?: number;
 }
 
 export interface Layout {
@@ -318,12 +323,12 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const portOf = (node: LayoutNode, blocker: LayoutNode): Point => inPorts.get(`${node.id}|${blocker.id}`) ?? node.inPort;
   const exitOf = (node: LayoutNode, blocker: LayoutNode): Point => outPorts.get(`${node.id}|${blocker.id}`) ?? node.outPort;
 
-  const laneCount = Math.max(1, options.colGap - 3);
+  const laneCount = Math.max(1, options.colGap - 3 - (options.lead ?? 0));
 
   for (const [gap, list] of lanes) {
     list.sort((a, b) => a.node.inPort.y - b.node.inPort.y || a.blocker.inPort.y - b.blocker.inPort.y);
     list.forEach(({ blocker, node }, index) => {
-      const channelX = blocker.x + options.nodeW + 1 + (index % laneCount);
+      const channelX = blocker.x + options.nodeW + 1 + (options.lead ?? 0) + (index % laneCount);
       const out = exitOf(blocker, node);
       const exit = { x: channelX, y: out.y };
       const port = portOf(node, blocker);
@@ -331,7 +336,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       // would need runs through a column it does not belong to. A one-cell glyph has
       // nothing to route around, so there the long line is drawn and cheap.
       if (bordered && node.layer > blocker.layer + 1) {
-        edges.push({ from: blocker.id, to: node.id, jump: true, points: [port] });
+        edges.push({ from: blocker.id, to: node.id, jump: true, points: [out, port] });
         return;
       }
       edges.push({

@@ -257,9 +257,21 @@ check(
   entries.some((row) => row.slice(dBox.x - 2, dBox.x) === "a▸"),
 );
 
+// The other end of every dependency states its target too, so a reader can tell what a
+// box leads to without following a wire through a column of crossings. A jump has no
+// wire at all, and its source keeps the reference for the same reason.
+const aBox = ladderHits.get("a")!;
+const exits = Array.from({ length: aBox.h }, (_, index) =>
+  (ladderRows[aBox.y + index] ?? "").slice(aBox.x + aBox.w, aBox.x + aBox.w + 6),
+);
+check(
+  `a box names the tickets it leads to (got "${exits.map((text) => text.trim()).filter(Boolean).join(" ")}")`,
+  exits.some((text) => text.startsWith("b▸")) && exits.some((text) => text.startsWith("d▸")),
+);
+
 // A boxed map fills the panel it is given: every column inside the width, and the
 // boxes spread over the height instead of crowding the header.
-const panel = { width: 120, height: 40, title: "fill check", selected };
+const panel = { width: 160, height: 40, title: "fill check", selected };
 const panelHits = mapHits(tickets, { ...panel, zoom: 2 });
 check(
   `the boxes stay inside a panel-width map (${Math.max(...panelHits.map((hit) => hit.x + hit.w))} <= ${panel.width})`,

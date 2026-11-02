@@ -43,10 +43,14 @@ render as the matching glyph (`┼`, `├`, `─`, …), so crossings and juncti
 cases.
 
 A box grows a row for every edge that meets it, up to the height its name needs; that height is what
-lets the ports stay apart. A dependency that skips a column is not a wire at all: it is written at its
-entry as `#5▸`, on the row where it would have entered. A wire around a column has to travel through
-space that belongs to boxes it does not touch, and on a real map those detours read as outlines drawn
-around unrelated work.
+lets the ports stay apart. Every dependency names its far end at both of its ends: the box that
+unblocks writes `#5▸` right after its border, on the row the wire leaves by, and the box that waits
+reads `#5▸` on the row the wire enters. Following a wire through a column of crossings is work;
+reading the number off either end is not. A dependency that skips a column has no wire at all and
+keeps the two references alone. A wire around a column would have to travel through space that
+belongs to boxes it does not touch, and on a real map those detours read as outlines drawn around
+unrelated work. The gap between columns reserves the columns the exit reference needs, so a number
+never sits on a lane.
 
 **One map, detail by zoom.**
 
@@ -76,8 +80,9 @@ around unrelated work.
 ## What the frames show
 
 Every dependency is drawn once the tickets are boxes, so the whole wiring is visible without moving
-the selection: a short arrow where the columns are adjacent, a `#5▸` label at the entry where the
-dependency skips a column. The cost is measured: at 40 tickets and about 55 edges the lanes still
+the selection: a short arrow where the columns are adjacent, with the target's id on the source's
+exit and the source's id on the target's entry, and the same pair of labels where the dependency
+skips a column. The cost is measured: at 40 tickets and about 55 edges the lanes still
 merge into `┼┼` clusters, which is the ceiling of this design — a map that dense reads better as a
 state grid with one detail opened than as one picture. The selected ticket still reads first, because
 its box is drawn double, its own edges take the accent hue, and the view centres on it when the graph
@@ -106,8 +111,8 @@ skip the map, which is never ready, claimed, blocked or done.
   from two lines of an average name of the map, and from the zoom: the floor is the larger of the
   first two, and each zoom step adds six columns. A name longer than the width makes its own box
   taller, a row per line, and no name is ever cut.
-- The gap between columns is travel, not style: it stays as narrow as its lanes allow, and holds one
-  lane per edge that crosses it.
+- The gap between columns is travel, not style: it stays as narrow as its lanes and the exit
+  reference allow, holding one lane per edge that crosses it and the `#id▸` the source writes.
 - A map wider or taller than the panel is not squeezed to fit: it pans, and the header
   marks the sides where the rest of it continues (`▲▼◄►` beside the zoom factor).
 - Rows are dealt the same way: the stack of boxes in the tallest column sets the height, the gaps

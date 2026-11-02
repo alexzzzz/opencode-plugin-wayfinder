@@ -438,6 +438,14 @@ interface Arrow {
   role: Role;
 }
 
+/** A reference written on a wire: the id at the exit, or the id at the entry of a jump. */
+interface Label {
+  x: number;
+  y: number;
+  text: string;
+  role: Role;
+}
+
 function drawEdge(
   frame: Frame,
   edge: LayoutEdge,
@@ -446,15 +454,21 @@ function drawEdge(
   role: Role,
   kind: PortKind,
   arrows: Arrow[],
+  labels: Label[],
 ) {
   const port = edge.points[edge.points.length - 1]!;
 
   // A jump says its source outright: `#5▸` on the blocked box's border, on the row the
   // wire would have entered. Two arrows on two rows and two names leave nothing to
-  // trace through a column the dependency does not pass.
+  // trace through a column the dependency does not pass. Its source keeps the matching
+  // reference, so a box states what it leads to even when no wire leaves it.
   if (edge.jump) {
-    const label = `${shortId(edge.from)}▸`;
-    frame.runs(port.x + dx - label.length, port.y + dy, [[label, role]], label.length);
+    const from = `${shortId(edge.from)}▸`;
+    labels.push({ x: port.x + dx - from.length, y: port.y + dy, text: from, role });
+    if (kind === "box") {
+      const to = `${shortId(edge.to)}▸`;
+      labels.push({ x: edge.points[0]!.x + dx + 1, y: edge.points[0]!.y + dy, text: to, role });
+    }
     return;
   }
 
@@ -463,6 +477,17 @@ function drawEdge(
     const b = edge.points[i + 1];
     if (a.y === b.y) frame.hLine(a.x + dx, b.x + dx, a.y + dy, role);
     else frame.vLine(a.y + dy, b.y + dy, a.x + dx, role);
+  }
+
+  // The other end says what the wire leads to, in the same language as the jump label:
+  // `#397▸` right after the box that unblocks it. Following a wire through a column of
+  // crossings is work; reading the number off its exit is not.
+  if (kind === "box") {
+    const text = `${shortId(edge.to)}▸`;
+    const out = edge.points[0]!;
+    // The out port is the border cell itself: the reference starts in the first cell of
+    // the gap, so the frame keeps its junction glyph.
+    labels.push({ x: out.x + dx + 1, y: out.y + dy, text, role });
   }
   // The arrow says which way the dependency runs: the line ends at the ticket that is
   // blocked, and the arrowhead sits in the cell next to it, so the wire touches the mark
@@ -604,16 +629,12 @@ function boxLayout(tickets: Ticket[], zoom: number, width: number, height: numbe
   // junction reads as one line where there are two.
   const lanes = lanesOf(skeleton);
 
-  // A dependency that skips a column is written as a label at the entry, so the gap has
-  // to hold that label, or the next column's border eats it.
-  const jumps = skeleton.edges.some((edge) => {
-    const from = skeleton.byId.get(edge.from);
-    const to = skeleton.byId.get(edge.to);
-    return !!from && !!to && to.layer > from.layer + 1;
-  });
-  const label = jumps ? Math.max(0, ...tickets.map((ticket) => shortId(ticket.id).length)) + 1 : 0;
+  // Every box writes the tickets it unblocks on its own exit (`#397▸`), and a dependency
+  // that skips a column is written at its entry, so the gap has to hold both the leading
+  // reference and one lane per edge that crosses it.
+  const lead = Math.max(0, ...tickets.map((ticket) => shortId(ticket.id).length)) + 1;
 
-  const baseGap = Math.max(4, lanes + 3, label, Math.round(3 * zoom));
+  const baseGap = Math.max(4, lead + lanes + 3, Math.round(3 * zoom));
   const budget = Math.max(nodeW, width - 2);
   const spareX = budget - (columns * nodeW + (columns - 1) * baseGap);
   const colGap = baseGap + (columns > 1 ? Math.max(0, Math.min(6, Math.floor(spareX / (columns - 1)))) : 0);
@@ -655,7 +676,7 @@ function boxLayout(tickets: Ticket[], zoom: number, width: number, height: numbe
   let rowGap = 1;
   while (rowGap < 3 && natural(rowGap + 1) <= room) rowGap++;
 
-  return layoutGraph(tickets, { nodeW, nodeH: 3, rowGap, colGap, heightOf });
+  return layoutGraph(tickets, { nodeW, nodeH: 3, rowGap, colGap, heightOf, lead });
 }
 
 function scene(tickets: Ticket[], options: ViewOptions) {
@@ -775,8 +796,14 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   // Every dependency is drawn, at every zoom: the arrows are the map, and a reader who
   // zooms out to see the whole graph still has to see who blocks whom.
   const arrows: Arrow[] = [];
+  const refs: Label[] = [];
   for (const edge of map.layout.edges) {
-    drawEdge(frame, edge, map.dx, map.dy, edgeRole(edge, options.selected), map.boxed ? "box" : "glyph", arrows);
+    drawEdge(frame, edge, map.dx, map.dy, edgeRole(edge, options.selected), map.boxed ? "box" : "glyph", arrows, refs);
+  }
+  // A reference owns its cells: a later wire crossing them must not scribble over the
+  // number, so every label goes on after the wires and before the arrowheads.
+  for (const ref of refs) {
+    frame.runs(ref.x, ref.y, [[ref.text, ref.role]], ref.text.length);
   }
   for (const arrow of arrows) {
     if (frame.cells[arrow.y]?.[arrow.x] === "─") frame.put(arrow.x, arrow.y, "▸", arrow.role);

@@ -9,15 +9,17 @@ with its name, and the arrows are drawn either way.
 ```
  opencode-plugin-wayfinder
 
-          ┌─✓ t1: grilling──┐           ╔═● t2: prototype═╗           ┌─○ t3: grilling──┐
-          │ Map source      ├──────────▸╢ Graph layout in ╟──────────▸┤ Node contents   │
-          │ layer           ├──┐        ║ a panel         ╟──┐        │ per zoom        │
-          └─────────────────┘  │        ╚═════════════════╝  │        └─────────────────┘
-                               │                             │
-                               │        ┌─● t5: task──────┐  │        ┌─○ t4: grilling──┐
-                               └───────▸┤ Legend and help │  └───────▸┤ Refreshing the  │
-                                        └─────────────────┘           │ map from GitHub │
-                                                                      └─────────────────┘
+       ┌─✓ t1: grilling──┐              ╔═● t2: prototype═╗              ┌─○ t3: grilling──┐
+       │ Map source      ├t2▸──────────▸╢ Graph layout in ╟t3▸──────────▸┤ Node contents   │
+       │ layer           ├t5▸──┐        ║ a panel         ╟t4▸──┐        │ per zoom        │
+       └─────────────────┘     │        ╚═════════════════╝     │        └─────────────────┘
+                               │                                │
+                               │                                │
+                               │                                │
+                               │        ┌─● t5: task──────┐     │        ┌─○ t4: grilling──┐
+                               └───────▸┤ Legend and help │     └───────▸┤ Refreshing the  │
+                                        └─────────────────┘              │ map from GitHub │
+                                                                         └─────────────────┘
 
                                                                                      ┌────────────┐
                                                                                      │   selected │
@@ -37,10 +39,12 @@ that an average name of the map lands on two lines, and a name longer than that 
 taller instead of wider.
 
 Every arrow ends at the ticket it blocks, and a box with several blockers opens a border row for
-each one, so three blockers read as three arrows and never as one line that splits. A dependency
-that skips a column is written at its entry as `#5▸` instead of a wire: a wire around a column would
-have to travel through space that belongs to boxes it does not touch, and the detour reads as an
-outline around them.
+each one, so three blockers read as three arrows and never as one line that splits. Both ends of a
+dependency name the ticket at the other end: the box that unblocks writes `#5▸` on its exit, and the
+box that waits reads the same `#5▸` on its entry, so a wire can be followed through a column of
+crossings without tracing it with a finger. A dependency that skips a column has no wire at all and
+keeps the two references: a wire around a column would have to travel through space that belongs to
+boxes it does not touch, and the detour reads as an outline around them.
 
 The narrowest box already holds an average name of the map in two lines, and each zoom step adds six
 columns on top of that: the wheel is the only thing that changes a box's width, and a name never
