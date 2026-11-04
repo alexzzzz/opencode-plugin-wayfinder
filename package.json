@@ -18,7 +18,7 @@
   "scripts": {
     "build": "bun run build.mjs && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "verify": "bun scripts/verify-pan.ts && bun scripts/verify-zoom.ts && bun scripts/verify-color.ts && bun scripts/verify-click.ts && bun scripts/verify-nav.ts && bun scripts/verify-legend.ts",
+    "verify": "bun scripts/verify-pan.ts && bun scripts/verify-zoom.ts && bun scripts/verify-wheel.ts && bun scripts/verify-color.ts && bun scripts/verify-wires.ts && bun scripts/verify-click.ts && bun scripts/verify-nav.ts && bun scripts/verify-legend.ts",
     "frames": "bun scripts/prototype.ts"
   },
   "dependencies": {

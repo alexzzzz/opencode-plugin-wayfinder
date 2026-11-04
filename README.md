@@ -1,10 +1,10 @@
 # opencode-plugin-wayfinder
 
 Draws a [wayfinder](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/1) map as a
-dependency graph inside the opencode TUI: the map issue is a card above the columns, columns are
-dependency depth, and every dependency is an arrow. There is one mode, and the wheel decides how much
-of a ticket shows: below `1x` a ticket is its state mark and its number, from `1x` up it is a box
-with its name, and the arrows are drawn either way.
+dependency graph inside the opencode TUI: the map issue is a card above the columns, a column is a
+step in the order the work can be taken, and every dependency is an arrow. There is one mode, and the
+wheel decides how much of a ticket shows: below `1x` a ticket is its state mark and its number, from
+`1x` up it is a box with its name, and the arrows are drawn either way.
 
 ```
  opencode-plugin-wayfinder
@@ -42,9 +42,14 @@ Every arrow ends at the ticket it blocks, and a box with several blockers opens 
 each one, so three blockers read as three arrows and never as one line that splits. Both ends of a
 dependency name the ticket at the other end: the box that unblocks writes `#5▸` on its exit, and the
 box that waits reads the same `#5▸` on its entry, so a wire can be followed through a column of
-crossings without tracing it with a finger. A dependency that skips a column turns at the first row
-that column leaves empty, runs under or over the boxes it has nothing to do with, and turns back into
-the ticket it blocks: the short way round, not a detour over the whole map, and never through a box.
+crossings without tracing it with a finger. A dependency that skips a column turns at the row that
+column leaves empty, runs under or over the boxes it has nothing to do with, and turns back into the
+ticket it blocks: the short way round, not a detour over the whole map, and never through a box.
+
+No two wires ever run along one cell. A wire that would land on the row another wire already runs
+along bends over a free row instead, and a map with no free row grows one rather than let the two
+merge: two wires in one cell draw as a single line, and that line claims a dependency nobody wrote.
+Wires still cross, because a crossing shows two wires meeting in one cell and that is the truth.
 
 The narrowest box already holds an average name of the map in two lines, and each zoom step adds six
 columns on top of that: the wheel is the only thing that changes a box's width, and a name never
@@ -100,9 +105,11 @@ start screen it says so instead of opening.
 | --- | --- |
 | `/wayfinder` | open the map fullscreen |
 | click a block | select it |
+| click empty space | clear the selection |
 | double-click a block | open its issue in the browser |
-| drag with any button | pan the map |
+| drag with any button, or a finger | pan the map |
 | wheel | zoom the map in and out around the pointer |
+| sideways wheel | pan the map |
 | `↑` `↓` `←` `→` | move the selection to the block in that direction |
 | `tab` | next ready ticket (the frontier) |
 | `enter` | open the selected issue in the browser |
@@ -132,11 +139,13 @@ terminal, and paints the frame buffer on every host repaint instead of building 
 because slot claims do not re-render on signal changes. Every cell the renderer draws carries a role,
 and `src/palette.ts` turns the role into a theme token; the plain text view ignores roles, which
 keeps the frames in `notes/` diffable. The wheel zooms in fixed steps from 0.5x to 3x around the
-ticket under the pointer: below 1x a ticket is a status mark with its number, and from 1x up it is a
-box whose border carries the state, the id and the type and whose body wraps the name. Every box on
-a map has the same width at a zoom, so two maps read the same way; the width comes from the top
-border, from two lines of an average name and from the zoom, never from a particular name, and a
-longer name makes its own box taller. A map larger than the window pans, with the header marking the
-sides where it continues. Not built yet: the local `.wayfinder/` markdown source and npm publishing.
+ticket under the pointer, and a scroll stream that is really a finger pans the map instead: a
+terminal reports both the same way, so `src/wheel.ts` weighs the clock and the pointer. Below 1x a
+ticket is a status mark with its number, and from 1x up it is a box whose border carries the state,
+the id and the type and whose body wraps the name. Every box on a map has the same width at a zoom,
+so two maps read the same way; the width comes from the top border, from two lines of an average name
+and from the zoom, never from a particular name, and a longer name makes its own box taller. A map
+larger than the window pans, with the header marking the sides where it continues. Not built yet: the
+local `.wayfinder/` markdown source and npm publishing.
 
 Set `WAYFINDER_DEBUG=1` to append panel events to `temp/wayfinder.log`.

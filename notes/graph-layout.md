@@ -21,9 +21,13 @@ before any plugin is installed.
 
 ## Algorithm
 
-**Layering.** Longest path from the sources: a ticket's layer is one more than its deepest blocker.
-Cycles and blockers that are not in the set produce a warning line instead of a hang, which matters
-because a wrong map must not freeze the renderer.
+**Layering.** Longest path from the sources gives every ticket its earliest column, one right of its
+deepest blocker, and then the columns are pulled right: a ticket moves as late as its first
+dependent allows, while a ticket nothing waits for keeps the column it has. That is the difference
+between a hub sitting as far left as it can and a hub sitting one column before its fan, and on a map
+of nine parallel chains it turns nine long wires into nine short ones. Columns that no ticket lands in
+are dropped, and cycles and blockers that are not in the set produce a warning line instead of a hang,
+which matters because a wrong map must not freeze the renderer.
 
 **Ordering.** Barycenter within each layer: sort by the mean row of the neighbours in the previous
 layer, reindex, then sweep from the last layer back using successors, alternating four times. Ties
@@ -36,26 +40,33 @@ of their own, placed top to bottom in the order of the boxes they lead to, so tw
 never cross and a box with three blockers reads as three arrows instead of one line that splits. The
 port is the border cell itself, so a connector that lands turns the frame into `├` or `┤` (and `╟` or
 `╢` on the selected box); a glyph is one cell and its own port, so the line stops in the cell beside
-it and the arrowhead goes in that cell, touching the mark. Each inter-layer gap holds one lane per
-edge that crosses it, and the gap is widened to hold them, so two wires never share a cell and a
-junction never lies about a connection. Cells hold a bitmask of the lines passing through them and
-render as the matching glyph (`┼`, `├`, `─`, …), so crossings and junctions appear without special
-cases.
+it and the arrowhead goes in that cell, touching the mark.
+
+The router holds one rule: two wires never use one cell in the same direction. A wire leaves on its
+source port's row, runs down its own lane in the gap, and enters on its target port's row; when a
+lone wire's entry row is another wire's exit row, the two runs would merge into a single line, which
+is how a map came to draw nine dependencies as one wire. So the lanes of a gap are ordered by a rule
+first and by target row second: a wire whose exit stands on another wire's entry row takes a lane
+left of it, and a pair of rows that point at each other bends one wire instead. A wire that skips a
+column picks its corridor row from the rows no port run of another wire uses, and a map that runs out
+of rows grows one; the router never falls back to sharing a cell. Wires still cross, and a crossing
+is honest: two wires meet in one cell and read as a crossing, while two wires along one row read as
+one wire. Cells hold a bitmask of the lines passing through them and render as the matching glyph
+(`┼`, `├`, `─`, …), so crossings and junctions appear without special cases.
 
 A box grows a row for every edge that meets it, up to the height its name needs; that height is what
 lets the ports stay apart. Every dependency names its far end at both of its ends: the box that
 unblocks writes `#5▸` right after its border, on the row the wire leaves by, and the box that waits
 reads `#5▸` on the row the wire enters. Following a wire through a column of crossings is work;
 reading the number off either end is not. A dependency that skips a column is a wire too: it turns at
-the first row the column leaves empty, runs along it past the boxes it has nothing to do with, and
-turns back into the ticket it blocks. The row is the one nearest the middle of the two ports, so the
-wire takes the shortest route the boxes leave open; two jumps do not share a row where their runs
-would overlap, or they would read as one line. The gap between columns reserves the columns the exit
-reference needs, so a number never sits on a lane.
+a row the column leaves empty and no run of another wire uses, runs along it past the boxes it has
+nothing to do with, and turns back into the ticket it blocks. The row is the nearest such row to the
+middle of the two ports, so the wire takes the shortest route the map leaves open. The gap between
+columns reserves the cells the exit reference needs, so a number never sits on a lane.
 
 **One map, detail by zoom.**
 
-- Columns are dependency depth; the mark is the state: `●` frontier, `◐` claimed, `○` blocked,
+- Columns are the order the work can be taken in; the mark is the state: `●` frontier, `◐` claimed, `○` blocked,
   `✓` closed as done, `✗` closed without the work, `◆` the map itself. Selection is not a state, so
   it gets no mark: the selected box wears the accent on a doubled frame and the selected glyph takes
   the accent on its number.
@@ -83,12 +94,12 @@ reference needs, so a number never sits on a lane.
 Every dependency is drawn once the tickets are boxes, so the whole wiring is visible without moving
 the selection: a short arrow where the columns are adjacent, and a wire that steps through the empty
 rows of the columns it crosses where the dependency skips a column, with the target's id on the
-source's exit and the source's id on the target's entry. The cost is measured: at 40 tickets and about
-55 edges the lanes still
-merge into `┼┼` clusters, which is the ceiling of this design — a map that dense reads better as a
-state grid with one detail opened than as one picture. The selected ticket still reads first, because
-its box is drawn double, its own edges take the accent hue, and the view centres on it when the graph
-is wider than the panel.
+source's exit and the source's id on the target's entry. At 40 tickets and about 55 edges the wires
+cross a lot — a panel of ninety cells by thirty cannot spread a wide fan without crossings — but each
+one of them stays a line of its own: `scripts/verify-wires.ts` counts the cells two wires share and
+fails when the count is not zero. A map that dense still reads better as a state grid with one detail
+opened than as one picture. The selected ticket still reads first, because its box is drawn double,
+its own edges take the accent hue, and the view centres on it when the graph is wider than the panel.
 
 Drawing only the selected ticket's own edges was the cleaner picture, but it hid the wiring until the
 selection walked over it, and one visible edge on a 7-edge map is indistinguishable from a map with no

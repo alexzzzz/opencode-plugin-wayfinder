@@ -1,9 +1,10 @@
 /**
  * Layered layout for a wayfinder graph.
  *
- * Layers run left to right by dependency depth (a ticket sits one layer right of
- * its deepest blocker). Rows inside a layer are ordered by the barycenter of the
- * neighbours that connect to them, so edges between adjacent layers stay short.
+ * Layers run left to right by dependency order: a ticket sits right of every blocker, and
+ * as late as its own dependents allow, so a fan of wires stays short. Rows inside a layer
+ * are ordered by the barycenter of the neighbours that connect to them, so edges between
+ * adjacent layers stay short.
  *
  * Pure data in, pure data out: no terminal, no renderer. The renderer decides how
  * much of the result fits.
@@ -106,33 +107,68 @@ export interface Layout {
 /** One cell per ticket: what the map looks like when it is zoomed out. */
 export const GLYPH_LAYOUT: LayoutOptions = { nodeW: 1, nodeH: 1, rowGap: 1, colGap: 10 };
 
-/** Longest-path layering, tolerant of cycles and of blockers that are not in the set. */
+/**
+ * Layering, tolerant of cycles and of blockers that are not in the set.
+ *
+ * Longest path from the sources gives every ticket its earliest column: one right of its
+ * deepest blocker. That column is not the one a reader wants. A ticket that unblocks a
+ * whole fan sits as far left as its own blockers allow, and every wire of the fan then
+ * has to cross the columns in between; one column to the right and nine long wires
+ * become nine short ones, at the cost of one longer wire into that ticket.
+ *
+ * So the layers are pulled right afterwards: a ticket takes the latest column its first
+ * dependent leaves free, a ticket that unblocks nothing keeps the column it has, because
+ * a sink pulled right says "take this last" about work that nothing waits for. The
+ * columns that no ticket ends up in are dropped, so an empty column costs no gap.
+ */
 function assignLayers(tickets: Map<string, Ticket>, warnings: string[]): Map<string, number> {
-  const layer = new Map<string, number>();
+  const depth = new Map<string, number>();
   const state = new Map<string, 1 | 2>();
 
   const visit = (id: string, path: string[]): number => {
     const seen = state.get(id);
-    if (seen === 2) return layer.get(id)!;
+    if (seen === 2) return depth.get(id)!;
     if (seen === 1) {
       warnings.push(`cycle: ${[...path, id].join(" -> ")}`);
       return 0;
     }
     state.set(id, 1);
-    let depth = 0;
+    let level = 0;
     for (const blocker of upstreamOf(tickets.get(id)!)) {
       if (!tickets.has(blocker)) {
         warnings.push(`unknown blocker "${blocker}" on ${id}`);
         continue;
       }
-      depth = Math.max(depth, visit(blocker, [...path, id]) + 1);
+      level = Math.max(level, visit(blocker, [...path, id]) + 1);
     }
     state.set(id, 2);
-    layer.set(id, depth);
-    return depth;
+    depth.set(id, level);
+    return level;
   };
 
   for (const id of tickets.keys()) visit(id, []);
+
+  const dependents = new Map<string, string[]>(tickets.keys().toArray().map((id) => [id, []]));
+  for (const ticket of tickets.values()) {
+    for (const blocker of upstreamOf(ticket)) {
+      if (blocker !== ticket.id && dependents.has(blocker)) dependents.get(blocker)!.push(ticket.id);
+    }
+  }
+
+  const layer = new Map(depth);
+  // Deepest first: a ticket is placed after the tickets that wait for it are final, and an
+  // edge always runs from a shallower column to a deeper one, so this is a reverse order.
+  const order = [...depth.keys()].sort((a, b) => depth.get(b)! - depth.get(a)!);
+  for (const id of order) {
+    const next = dependents.get(id)!;
+    if (!next.length) continue;
+    const latest = Math.min(...next.map((dependent) => layer.get(dependent)! - 1));
+    if (latest > depth.get(id)!) layer.set(id, latest);
+  }
+
+  const used = [...new Set(layer.values())].sort((a, b) => a - b);
+  const compact = new Map(used.map((value, index) => [value, index]));
+  for (const [id, value] of layer) layer.set(id, compact.get(value)!);
   return layer;
 }
 
@@ -263,20 +299,13 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const width = nodes.length ? Math.max(...nodes.map((n) => n.x + n.w)) : 0;
   const height = nodes.length ? Math.max(...nodes.map((n) => n.y + n.h)) : 0;
 
-  // One lane per edge inside each inter-layer gap, so parallel edges stay apart.
-  // Edges are assigned in target-row order, which keeps lanes from crossing each
-  // other inside the gap.
-  const lanes = new Map<number, Array<{ blocker: LayoutNode; node: LayoutNode }>>();
-  for (const node of nodes) {
-    if (node.layer < 0) continue;
-    const ticket = workById.get(node.id)!;
-    for (const blockerId of upstreamOf(ticket)) {
-      const blocker = byId.get(blockerId);
-      if (!blocker || blocker.layer < 0) continue;
-      const list = lanes.get(blocker.layer) ?? [];
-      list.push({ blocker, node });
-      lanes.set(blocker.layer, list);
-    }
+  /** One wire, between the two ports it is drawn from and to. */
+  interface Route {
+    key: string;
+    blocker: LayoutNode;
+    node: LayoutNode;
+    out: Point;
+    port: Point;
   }
 
   /**
@@ -289,8 +318,11 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const outPorts = new Map<string, Point>();
   const incoming = new Map<string, LayoutNode[]>();
   const outgoing = new Map<string, LayoutNode[]>();
-  for (const list of lanes.values()) {
-    for (const { blocker, node } of list) {
+  for (const node of nodes) {
+    if (node.layer < 0) continue;
+    for (const blockerId of upstreamOf(workById.get(node.id)!)) {
+      const blocker = byId.get(blockerId);
+      if (!blocker || blocker.layer < 0 || blocker === node) continue;
       incoming.set(node.id, [...(incoming.get(node.id) ?? []), blocker]);
       outgoing.set(blocker.id, [...(outgoing.get(blocker.id) ?? []), node]);
     }
@@ -324,91 +356,247 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const portOf = (node: LayoutNode, blocker: LayoutNode): Point => inPorts.get(`${node.id}|${blocker.id}`) ?? node.inPort;
   const exitOf = (node: LayoutNode, blocker: LayoutNode): Point => outPorts.get(`${node.id}|${blocker.id}`) ?? node.outPort;
 
-  // Every edge crosses each gap it passes on its own lane, so two wires never share a
-  // cell inside a gap.
-  const laneCount = Math.max(1, options.colGap - 3 - (options.lead ?? 0));
-  const channels = new Map<number, Array<{ blocker: LayoutNode; node: LayoutNode; channelX: number }>>();
-  /** A cell in a gap for this edge: one lane per edge that crosses the gap. */
-  const channelFor = (gap: number, blocker: LayoutNode, node: LayoutNode): number => {
-    const bucket = channels.get(gap) ?? [];
-    channels.set(gap, bucket);
-    const known = bucket.find((entry) => entry.blocker === blocker && entry.node === node);
-    if (known) return known.channelX;
-    const channelX = layerX(gap) + options.nodeW + 1 + (options.lead ?? 0) + (bucket.length % laneCount);
-    bucket.push({ blocker, node, channelX });
-    return channelX;
-  };
-
-  // A dependency that skips a column crosses it where the column is empty: the wire turns
-  // at the first free row, runs under (or over) the boxes it has nothing to do with, and
-  // turns back. That row is the one nearest the middle of the two ends, so the wire takes
-  // the shortest route the boxes leave open instead of climbing over the whole map.
-  const occupied = new Map<number, Array<[number, number]>>();
+  const routes: Route[] = [];
   for (const node of nodes) {
     if (node.layer < 0) continue;
-    occupied.set(node.layer, [...(occupied.get(node.layer) ?? []), [node.y, node.y + node.h]]);
+    for (const blockerId of upstreamOf(workById.get(node.id)!)) {
+      const blocker = byId.get(blockerId);
+      if (!blocker || blocker.layer < 0 || blocker === node) continue;
+      routes.push({ key: `${blocker.id}>${node.id}`, blocker, node, out: exitOf(blocker, node), port: portOf(node, blocker) });
+    }
   }
-  const freeRows = (layer: number, near: number): number[] => {
-    const spans = occupied.get(layer) ?? [];
+
+  // Which wires cross which gap: a wire that skips columns crosses every gap on the way,
+  // and the gap has to hold all of them.
+  const crossing = new Map<number, Route[]>();
+  for (const route of routes) {
+    for (let gap = route.blocker.layer; gap < route.node.layer; gap++) {
+      crossing.set(gap, [...(crossing.get(gap) ?? []), route]);
+    }
+  }
+
+  /**
+   * Column order inside one gap. A wire leaves on its source port's row and enters on its
+   * target port's row, so when those rows differ the wire runs along its source row, down
+   * its lane, and along the target row. If another wire's exit runs along the row this
+   * wire enters on, the two runs merge into one line unless the exit lane stands left of
+   * the entry lane: so the columns are ordered by that rule first and by target row
+   * second. A cycle of rows has no such order, and there a wire bends instead.
+   */
+  const orderLanes = (list: Route[]): Route[] => {
+    const byKey = new Map(list.map((route) => [route.key, route]));
+    // `needs`: the wires that have to stand left of this one.
+    const needs = new Map<string, Set<string>>(list.map((route) => [route.key, new Set<string>()]));
+    for (const a of list) {
+      for (const b of list) {
+        if (a !== b && a.out.y === b.port.y) needs.get(b.key)!.add(a.key);
+      }
+    }
+    const remaining = new Set(list.map((route) => route.key));
+    const ordered: Route[] = [];
+    while (remaining.size) {
+      let pick: string | undefined;
+      for (const key of remaining) {
+        if (![...needs.get(key)!].some((left) => remaining.has(left))) {
+          pick = key;
+          break;
+        }
+      }
+      // Rows that point at each other cannot be ordered: the router bends one of them.
+      if (pick === undefined) pick = remaining.values().next().value as string;
+      remaining.delete(pick);
+      ordered.push(byKey.get(pick)!);
+    }
+    return ordered;
+  };
+
+  const laneOf = new Map<string, number>();
+  const lanesIn = new Map<number, number>();
+  for (const [gap, list] of crossing) {
+    const sorted = [...list].sort((a, b) => a.port.y - b.port.y || a.out.y - b.out.y || (a.key < b.key ? -1 : 1));
+    const ordered = orderLanes(sorted);
+    lanesIn.set(gap, ordered.length);
+    ordered.forEach((route, index) => laneOf.set(`${gap}|${route.key}`, index));
+  }
+
+  /**
+   * The router. One rule holds the map together: two wires never share a cell in the same
+   * direction. Two wires in one cell collapse into a single line, and a map that shows a
+   * connection that is not there is worse than a map that is wide. A crossing — one wire
+   * horizontal, the other vertical, in one cell — stays allowed, because a crossing still
+   * reads as two wires meeting, which is the truth.
+   */
+  const occupancy = new Map<string, { h: boolean; v: boolean }>();
+  const cellKey = (x: number, y: number) => `${x},${y}`;
+  /** The cells a path covers, with the directions the path uses in each one. */
+  const cellsOf = (points: Point[]) => {
+    const cells = new Map<string, { h: boolean; v: boolean }>();
+    const add = (x: number, y: number, h: boolean, v: boolean) => {
+      const key = cellKey(x, y);
+      const cell = cells.get(key) ?? { h: false, v: false };
+      cells.set(key, { h: cell.h || h, v: cell.v || v });
+    };
+    for (let i = 0; i + 1 < points.length; i++) {
+      const a = points[i]!;
+      const b = points[i + 1]!;
+      if (a.y === b.y && a.x === b.x) continue;
+      if (a.y === b.y) {
+        for (let x = Math.min(a.x, b.x); x <= Math.max(a.x, b.x); x++) add(x, a.y, true, false);
+      } else {
+        for (let y = Math.min(a.y, b.y); y <= Math.max(a.y, b.y); y++) add(a.x, y, false, true);
+      }
+    }
+    return [...cells.entries()];
+  };
+  const free = (points: Point[]) =>
+    !bordered ||
+    cellsOf(points).every(([key, cell]) => {
+      const taken = occupancy.get(key);
+      return !taken || (!(cell.h && taken.h) && !(cell.v && taken.v));
+    });
+  const claim = (points: Point[]) => {
+    if (!bordered) return;
+    for (const [key, cell] of cellsOf(points)) {
+      const taken = occupancy.get(key) ?? { h: false, v: false };
+      occupancy.set(key, { h: taken.h || cell.h, v: taken.v || cell.v });
+    }
+  };
+
+  // Where a gap starts, where its lanes run, and where a wire that has to bend finds the
+  // column it bends in. The first cells of a gap carry the outgoing reference (`#397▸`),
+  // so no lane may sit there, and the last cell before the next box is its border, so a
+  // bend stops short of it.
+  const gapStart = (gap: number) => layerX(gap) + options.nodeW;
+  const laneX = (gap: number, index: number) => gapStart(gap) + 1 + (options.lead ?? 0) + index;
+  const bendX = (gap: number, index: number) => Math.min(laneX(gap, lanesIn.get(gap) ?? 0) + index, layerX(gap + 1) - 1);
+
+  // Rows a wire may run along: any row the map has, nearest the two ports first, and the
+  // ones a column leaves empty when the wire has to cross that column.
+  const columnSpans = new Map<number, Array<[number, number]>>();
+  for (const node of nodes) {
+    if (node.layer < 0) continue;
+    columnSpans.set(node.layer, [...(columnSpans.get(node.layer) ?? []), [node.y, node.y + node.h]]);
+  }
+  // The runs every wire is going to draw along its ports, known before anything is drawn.
+  // A wire that skips a column picks a row none of them uses, because it would otherwise
+  // lay itself over a run that is drawn later and read as one line with it.
+  const reserved: Array<{ key: string; y: number; from: number; to: number }> = [];
+  for (const route of routes) {
+    const first = route.blocker.layer;
+    const last = route.node.layer - 1;
+    const exitLane = laneX(first, laneOf.get(`${first}|${route.key}`) ?? 0);
+    const entryLane = laneX(last, laneOf.get(`${last}|${route.key}`) ?? 0);
+    reserved.push({ key: route.key, y: route.out.y, from: Math.min(route.out.x, exitLane), to: Math.max(route.out.x, exitLane) });
+    reserved.push({ key: route.key, y: route.port.y, from: Math.min(entryLane, route.port.x), to: Math.max(entryLane, route.port.x) });
+  }
+  // A wire that finds no free row anywhere goes under the map, and the map grows a row to
+  // hold it rather than share a cell.
+  let grownTo = height;
+  const rowsNear = (near: number, column?: number): number[] => {
+    const spans = column === undefined ? [] : (columnSpans.get(column) ?? []);
     const rows: number[] = [];
-    for (let y = layerTop; y < height; y++) {
+    for (let y = 0; y < grownTo; y++) {
       if (!spans.some(([top, end]) => y >= top && y < end)) rows.push(y);
     }
     return rows.sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b);
   };
-  // When a column is packed with no free row at all, the wire goes under the map rather
-  // than through a box, and the map grows a row to hold it.
-  let grownTo = height;
-  // Two wires must not share a row where their runs overlap: they would read as one line.
-  const usedCorridors: Array<{ y: number; from: number; to: number }> = [];
 
-  const ordered = new Map(
-    [...lanes].map(([gap, list]) => [
-      gap,
-      [...list].sort((a, b) => a.node.inPort.y - b.node.inPort.y || a.blocker.inPort.y - b.blocker.inPort.y),
-    ]),
-  );
-
-  for (const [, list] of ordered) {
-    for (const { blocker, node } of list) {
-      const out = exitOf(blocker, node);
-      const port = portOf(node, blocker);
-
-      if (bordered && node.layer > blocker.layer + 1) {
-        const points: Point[] = [out];
-        let y = out.y;
-        let lastX = out.x;
-        for (let i = 0; i < node.layer - blocker.layer - 1; i++) {
-          const into = channelFor(blocker.layer + i, blocker, node);
-          const outOf = channelFor(blocker.layer + i + 1, blocker, node);
-          const column = blocker.layer + i + 1;
-          const span = { from: layerX(column), to: layerX(column) + options.nodeW };
-          const free = freeRows(column, (y + port.y) / 2);
-          let row = free.find(
-            (candidate) => !usedCorridors.some((used) => used.y === candidate && span.from < used.to && span.to > used.from),
-          );
-          if (row === undefined && free.length) row = free[0];
-          if (row === undefined) {
-            row = grownTo;
-            grownTo += 1;
-          }
-          usedCorridors.push({ y: row, ...span });
-          points.push({ x: into, y }, { x: into, y: row }, { x: outOf, y: row });
-          y = row;
-          lastX = outOf;
-        }
-        points.push({ x: lastX, y: port.y }, port);
-        edges.push({ from: blocker.id, to: node.id, jump: true, points });
-        continue;
+  /**
+   * A wire whose straight run is taken bends over a row of its own: out of the port, into
+   * a spare column, along the row, and back into its lane at the target's row. The spare
+   * column sits after every lane, so a bend never runs down the cell another wire uses.
+   */
+  const bend = (route: Route, gap: number, lane: number): Point[] | undefined => {
+    for (let index = 0; index < 4; index++) {
+      const column = bendX(gap, index);
+      const shifted = [route.out, { x: column, y: route.out.y }, { x: column, y: route.port.y }, route.port];
+      if (free(shifted)) return shifted;
+      for (const row of rowsNear((route.out.y + route.port.y) / 2)) {
+        const points = [
+          route.out,
+          { x: column, y: route.out.y },
+          { x: column, y: row },
+          { x: lane, y: row },
+          { x: lane, y: route.port.y },
+          route.port,
+        ];
+        if (free(points)) return points;
       }
-
-      const channelX = channelFor(blocker.layer, blocker, node);
-      edges.push({
-        from: blocker.id,
-        to: node.id,
-        points: [out, { x: channelX, y: out.y }, { x: channelX, y: port.y }, port],
-      });
+      if (column >= layerX(gap + 1) - 1) break;
     }
+    return undefined;
+  };
+
+  // Short wires first: they are the ones that read best straight, and a wire that skips
+  // columns can afford to go round whatever they leave.
+  const byLayer = (a: Route, b: Route) => a.blocker.layer - b.blocker.layer || a.port.y - b.port.y || a.out.y - b.out.y;
+  const ordered = [
+    ...routes.filter((route) => route.node.layer - route.blocker.layer === 1).sort(byLayer),
+    ...routes.filter((route) => route.node.layer - route.blocker.layer > 1).sort(byLayer),
+  ];
+
+  for (const route of ordered) {
+    const gap = route.blocker.layer;
+    const span = route.node.layer - gap;
+    const lane = laneX(gap, laneOf.get(`${gap}|${route.key}`) ?? 0);
+
+    if (span === 1) {
+      const direct = [route.out, { x: lane, y: route.out.y }, { x: lane, y: route.port.y }, route.port];
+      let points = free(direct) ? direct : bend(route, gap, lane);
+      if (points === undefined) {
+        // Last resort: a row under the map, which no other wire has reached yet.
+        const row = grownTo++;
+        const column = bendX(gap, 0);
+        const grown = [
+          route.out,
+          { x: column, y: route.out.y },
+          { x: column, y: row },
+          { x: lane, y: row },
+          { x: lane, y: route.port.y },
+          route.port,
+        ];
+        points = free(grown) ? grown : direct;
+        if (points === direct) warnings.push(`no clear row for ${route.blocker.id} -> ${route.node.id}`);
+      }
+      claim(points);
+      edges.push({ from: route.blocker.id, to: route.node.id, points });
+      continue;
+    }
+
+    // A dependency that skips a column crosses it where the column leaves a row empty: the
+    // wire turns at that row, runs past the boxes it has nothing to do with, and turns
+    // into the lane of the next gap.
+    const points: Point[] = [route.out];
+    let y = route.out.y;
+    let lastX = route.out.x;
+    for (let i = 0; i < span - 1; i++) {
+      const column = gap + 1 + i;
+      const into = laneX(gap + i, laneOf.get(`${gap + i}|${route.key}`) ?? 0);
+      const outOf = laneX(gap + i + 1, laneOf.get(`${gap + i + 1}|${route.key}`) ?? 0);
+      let row: number | undefined;
+      const from = Math.min(into, outOf);
+      const to = Math.max(into, outOf);
+      for (const candidate of rowsNear((y + route.port.y) / 2, column)) {
+        // A run another wire is going to draw on this row would merge with this one.
+        if (reserved.some((run) => run.key !== route.key && run.y === candidate && run.from <= to && run.to >= from)) continue;
+        const attempt = [...points, { x: into, y }, { x: into, y: candidate }, { x: outOf, y: candidate }];
+        if (free(attempt)) {
+          row = candidate;
+          points.length = 0;
+          points.push(...attempt);
+          break;
+        }
+      }
+      if (row === undefined) {
+        row = grownTo++;
+        points.push({ x: into, y }, { x: into, y: row }, { x: outOf, y: row });
+      }
+      y = row;
+      lastX = outOf;
+    }
+    points.push({ x: lastX, y: route.port.y }, route.port);
+    claim(points);
+    edges.push({ from: route.blocker.id, to: route.node.id, jump: true, points });
   }
 
   return {

@@ -272,14 +272,15 @@ check(
 );
 
 // A long edge takes the short way when the boxes leave one: it turns at the free row
-// nearest its two ends, not at the first row of the map it can find.
+// nearest its two ends, not at the first row of the map it can find. The boxes are tall
+// enough for one row per port, which is what a box map always gives them.
 const shortRoute: Ticket[] = [
   { id: "a", title: "A", type: "task", status: "open", blockedBy: [] },
   { id: "b", title: "B", type: "task", status: "open", blockedBy: ["a"] },
   { id: "c", title: "C", type: "task", status: "open", blockedBy: ["a"] },
   { id: "d", title: "D", type: "task", status: "open", blockedBy: ["a", "b"] },
 ];
-const routed = layoutGraph(shortRoute, { nodeW: 10, nodeH: 3, rowGap: 2, colGap: 10, bordered: true });
+const routed = layoutGraph(shortRoute, { nodeW: 10, nodeH: 5, rowGap: 2, colGap: 10, bordered: true });
 const jumpEdge = routed.edges.find((edge) => edge.jump)!;
 const jumpOut = jumpEdge.points[0]!;
 const jumpIn = jumpEdge.points[jumpEdge.points.length - 1]!;

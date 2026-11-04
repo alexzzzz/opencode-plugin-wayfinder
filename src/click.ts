@@ -1,7 +1,7 @@
 /**
  * The mouse click state machine, kept out of the TUI so it can be checked without a
- * terminal: a release resolves to a selection, an opening, or nothing, and it says what
- * to remember for the next release.
+ * terminal: a release resolves to a selection, an opening, a cleared selection, or nothing,
+ * and it says what to remember for the next release.
  *
  * The handlers sit on the panel and on the spacer lines inside it, and a mouse event
  * bubbles, so every release is resolved twice. The second call carries no press, and it
@@ -30,6 +30,8 @@ export interface Resolution {
   select?: string;
   /** Ticket the release opens, because it is the second click on the same block. */
   open?: string;
+  /** The release landed on empty space: the map shows no selection at all. */
+  clear?: boolean;
   /** The click to remember; absent when the pair is broken. */
   last?: Click;
 }
@@ -43,8 +45,11 @@ export const DRAG_CELLS = 1;
 export function resolveClick(press: Press | undefined, last: Click | undefined, now: number): Resolution {
   // A bubbled duplicate of the release that already resolved: keep what it recorded.
   if (!press) return { last };
-  // A pan, or a press that landed on no ticket, breaks the pair.
-  if (press.moved || !press.id) return {};
+  // A pan is not a click: it moves the map and leaves the selection alone.
+  if (press.moved) return {};
+  // A release on empty space takes the selection away. A block that stays bright after the
+  // click that stepped off it reads as still chosen, and the keys would keep acting on it.
+  if (!press.id) return { clear: true };
   if (last?.id === press.id && now - last.at <= DOUBLE_CLICK_MS) {
     return { select: press.id, open: press.id };
   }

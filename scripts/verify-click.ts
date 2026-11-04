@@ -43,13 +43,17 @@ check(`a click after the window only selects (got open ${slow.open ?? "none"})`,
 const other = resolveClick(press("t4"), first.last, 1100);
 check(`a click on another block opens nothing (got ${other.open ?? "none"})`, other.open === undefined && other.select === "t4");
 
-// A drag and a click on empty space both break the pair.
+// A drag and a click on empty space both break the pair. A click on empty space also takes
+// the selection away, while a pan leaves it alone: the map moved, the choice did not.
 const afterDrag = resolveClick(press("t3", true), first.last, 1100);
 check("a press that travelled selects nothing", afterDrag.select === undefined && afterDrag.last === undefined);
+check("a press that travelled keeps the selection", afterDrag.clear !== true);
 const afterEmpty = resolveClick(press(undefined), first.last, 1100);
 check("a click on empty space selects nothing", afterEmpty.select === undefined && afterEmpty.last === undefined);
+check(`a click on empty space clears the selection (got ${afterEmpty.clear === true ? "clear" : "keep"})`, afterEmpty.clear === true);
 const emptyDuplicate = resolveClick(undefined, afterDrag.last, 1100);
 check("the duplicate of a pan keeps nothing", emptyDuplicate.last === undefined);
+check("the duplicate of a pan does not clear the selection", emptyDuplicate.clear !== true);
 
 // A triple click: the third release after an open starts over instead of opening twice.
 const third = resolveClick(press("t3"), second.last, 1300);

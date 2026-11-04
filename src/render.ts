@@ -578,13 +578,17 @@ function glyphLayout(tickets: Ticket[], zoom: number): Layout {
   });
 }
 
-/** How many edges leave one layer at most: the lanes a single gap has to hold. */
+/**
+ * How many wires cross one gap at most: the lanes a single gap has to hold. A wire that
+ * skips a column counts in every gap it passes, because it has a lane in each of them.
+ */
 function lanesOf(skeleton: Layout): number {
   const perGap = new Map<number, number>();
   for (const edge of skeleton.edges) {
     const from = skeleton.byId.get(edge.from);
-    if (!from) continue;
-    perGap.set(from.layer, (perGap.get(from.layer) ?? 0) + 1);
+    const to = skeleton.byId.get(edge.to);
+    if (!from || !to) continue;
+    for (let gap = from.layer; gap < to.layer; gap++) perGap.set(gap, (perGap.get(gap) ?? 0) + 1);
   }
   return Math.max(0, ...perGap.values());
 }
@@ -685,6 +689,11 @@ export function mapHits(tickets: Ticket[], options: ViewOptions): Target[] {
     w: node.w,
     h: node.h,
   }));
+}
+
+/** The layout a panel draws, in map cells, for a check that has to read the wires. */
+export function mapLayout(tickets: Ticket[], options: ViewOptions): Layout {
+  return scene(tickets, options).layout;
 }
 
 /**

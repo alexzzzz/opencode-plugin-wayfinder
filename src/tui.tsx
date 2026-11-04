@@ -9,6 +9,8 @@
  */
 
 import { For, createRoot, createSignal, onMount } from "solid-js";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { frontierOf, type Ticket } from "./layout.ts";
@@ -16,6 +18,7 @@ import type { MapGraph } from "./map.ts";
 import { NO_PAN, beginGrab, dragTo, scalePan, type Grab, type Pan } from "./pan.ts";
 import { panToPin, pinAt } from "./cursor.ts";
 import { DOUBLE_CLICK_MS, DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
+import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
 import { paintMap, mapHits } from "./render.ts";
 import { step, type Direction } from "./nav.ts";
@@ -68,11 +71,35 @@ let drag: Grab | undefined;
 let press: Press | undefined;
 /** The previous click, for the double-click that opens a ticket. */
 let lastClick: Click | undefined;
+/**
+ * True once the human picked a block or cleared the map. A refresh seeds the frontier only
+ * while nobody has decided: otherwise the next refresh would undo a click that stepped off
+ * the map, and the block would light up again half a minute later.
+ */
+let picked = false;
 /** The panel rectangle from the last paint: the wheel needs it to find the pointer's cell. */
 let painted: { width: number; height: number; x: number; y: number } | undefined;
 
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
+}
+
+/**
+ * Panel events, appended to `temp/wayfinder.log` when `WAYFINDER_DEBUG=1`. A terminal
+ * reports a finger and a wheel the same way, so the only way to tell what a device really
+ * sends is to write the events down and read them.
+ */
+const DEBUG = process.env.WAYFINDER_DEBUG === "1";
+
+function debug(line: string) {
+  if (!DEBUG) return;
+  try {
+    const dir = join(cwd(), "temp");
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "wayfinder.log"), `${new Date().toISOString()} ${line}\n`);
+  } catch {
+    // a log that cannot be written is not worth a crash
+  }
 }
 
 async function refresh(): Promise<void> {
@@ -81,9 +108,14 @@ async function refresh(): Promise<void> {
     try {
       const { graph } = await loadGithubMap(cwd());
       setSnapshot({ graph });
-      if (!selected() || !graph.tickets.some((ticket) => ticket.id === selected())) {
-        setSelected([...frontierOf(graph.tickets)][0] ?? graph.tickets[0]?.id);
+      // The map opens on the frontier, and a refresh keeps a choice the human made. A map
+      // the human cleared stays clear, and a choice whose ticket is gone is no choice.
+      const chosen = selected();
+      if (chosen !== undefined && !graph.tickets.some((ticket) => ticket.id === chosen)) {
+        picked = false;
+        setSelected(undefined);
       }
+      if (!picked && selected() === undefined) setSelected([...frontierOf(graph.tickets)][0] ?? graph.tickets[0]?.id);
     } catch (cause) {
       setSnapshot({ error: cause instanceof Error ? cause.message : String(cause) });
     } finally {
@@ -117,7 +149,9 @@ function mapOptions() {
     width: size.width,
     height: size.height,
     title: graph.title,
-    selected: selected() ?? currentId() ?? "",
+    // Nothing selected is an empty id: the map paints no frame in the accent and the view
+    // reads it as "centre the map", which is exactly what the panel shows.
+    selected: selected() ?? "",
     panX: pan().x,
     panY: pan().y,
     zoom: zoom(),
@@ -139,10 +173,10 @@ function move(direction: Direction) {
 function nextFrontier() {
   const ids = [...frontierOf(tickets())];
   if (!ids.length) return;
-  const anchor = selected() ?? ids[0]!;
-  const index = Math.max(0, ids.indexOf(anchor));
-  setSelected(ids[(index + 1) % ids.length]);
-  repaint?.();
+  // With nothing selected the key starts the walk at the first ready ticket.
+  const anchor = selected();
+  const index = anchor ? Math.max(-1, ids.indexOf(anchor)) : -1;
+  applySelection(ids[(index + 1) % ids.length]);
 }
 
 /** Open a ticket the way `Enter` does: the browser for GitHub, nothing yet for local. */
@@ -163,13 +197,15 @@ function openTicket(id: string | undefined) {
 }
 
 function openSelected() {
-  openTicket(selected() ?? currentId());
+  // Nothing selected means nothing to open: `Enter` acts on what the frame shows bright.
+  openTicket(selected());
 }
 
 /**
  * The ticket under a screen cell. The panel rectangle comes from the last paint and the
  * offsets from the live signals, so a cell means the same thing after a pan or a zoom.
- * Only a cell inside a ticket counts: a click next to a box selects nothing.
+ * Only a cell inside a ticket counts: a click next to a box finds no ticket, and the
+ * release clears the selection instead (see `resolveClick`).
  */
 function ticketAt(x: number, y: number): string | undefined {
   const graph = snapshot().graph;
@@ -181,23 +217,28 @@ function ticketAt(x: number, y: number): string | undefined {
 }
 
 /**
- * Select a ticket without moving the map under the pointer. A map wider than the panel is
- * laid out centred on the selection, so a plain `setSelected` would scroll the block the
- * user just clicked away from the cursor, and the second click of a double click would
- * land on something else. The compensating pan is the distance the block moved.
+ * Select a ticket, or none, without moving the map under the pointer. A map wider than the
+ * panel is laid out centred on the selection, so a plain `setSelected` would scroll the
+ * block the user just clicked away from the cursor, and the second click of a double click
+ * would land on something else. Clearing does the same: the map stays where the eye left
+ * it instead of jumping to a corner. The compensating pan is the distance a block moved.
  */
-function selectTicket(id: string) {
+function applySelection(id: string | undefined) {
   const graph = snapshot().graph;
   const size = painted;
-  const previous = selected() ?? currentId() ?? id;
+  const before = selected();
   const offset = pan();
+  picked = true;
   setSelected(id);
-  if (graph && size) {
+  if (graph && size && before !== id) {
     const base = { width: size.width, height: size.height, title: graph.title, panX: offset.x, panY: offset.y, zoom: zoom() };
-    const before = mapHits(graph.tickets, { ...base, selected: previous }).find((hit) => hit.id === id);
-    const after = mapHits(graph.tickets, { ...base, selected: id }).find((hit) => hit.id === id);
-    if (before && after && (before.x !== after.x || before.y !== after.y)) {
-      setPan({ x: offset.x + (before.x - after.x), y: offset.y + (before.y - after.y) });
+    // Any block tells how far the layout moved; the one that was selected is the one the
+    // eye is on, so it is the one that has to stay put.
+    const anchor = id ?? before;
+    const was = anchor ? mapHits(graph.tickets, { ...base, selected: before ?? "" }).find((hit) => hit.id === anchor) : undefined;
+    const now = anchor ? mapHits(graph.tickets, { ...base, selected: id ?? "" }).find((hit) => hit.id === anchor) : undefined;
+    if (was && now && (was.x !== now.x || was.y !== now.y)) {
+      setPan({ x: offset.x + (was.x - now.x), y: offset.y + (was.y - now.y) });
     }
   }
   repaint?.();
@@ -206,31 +247,74 @@ function selectTicket(id: string) {
 function closePanel() {
   panelInput = undefined;
   painted = undefined;
+  cancelWheel();
+  wheelState = undefined;
   context?.ui.panel.close();
   repaint?.();
 }
 
 /**
- * Wheel zoom. The ticket under the pointer stays under it: the pin is a fraction
- * of the ticket's box, so it scales with the box, and a pointer that is near no
- * ticket falls back to keeping the pan relative to the spacing.
+ * Wheel zoom, and the finger that a touchscreen sends in its place.
  *
- * The handlers sit on the spacer lines and on their parent box, and the host
- * bubbles a mouse event up the tree, so the notch is stopped here: without this
- * one wheel step arrives twice and the zoom jumps two steps.
+ * A wheel is notches: the pointer holds still and one event is one step. A touchscreen
+ * turns a finger drag into a stream of scroll events, and the host reports them exactly as
+ * it reports a wheel, so `readScroll` weighs the clock and the pointer: a stream that moves
+ * the pointer pans the map, a stream too fast for a thumb zooms, and a lone notch zooms
+ * once nothing follows it. The zoom of the first notch waits for that verdict, because a
+ * finger that starts moving should not have zoomed the map first.
  */
-function zoomAt(event: {
+let wheelState: WheelState | undefined;
+let wheelTimer: ReturnType<typeof setTimeout> | undefined;
+
+function cancelWheel() {
+  if (wheelTimer) clearTimeout(wheelTimer);
+  wheelTimer = undefined;
+}
+
+function onWheel(event: {
   x: number;
   y: number;
   stopPropagation?: () => void;
-  scroll?: { direction: "up" | "down" | "left" | "right"; delta: number };
+  scroll?: { direction: ScrollDirection; delta: number };
 }) {
+  const direction = event.scroll?.direction as ScrollDirection | undefined;
+  if (!direction) return;
   // The host reports every notch as delta 1; the wheel direction is the signal.
-  const direction = event.scroll?.direction;
-  if (direction !== "up" && direction !== "down") return;
   event.stopPropagation?.();
+  debug(`scroll ${direction} at ${event.x},${event.y}`);
+  const result = readScroll(wheelState, { x: event.x, y: event.y, direction }, Date.now());
+  wheelState = result.state;
+  cancelWheel();
+  if (result.pan) {
+    const pan = result.pan;
+    setPan((offset) => ({ x: offset.x + pan.x, y: offset.y + pan.y }));
+    repaint?.();
+    return;
+  }
+  if (result.zoom !== undefined) {
+    zoomBy(result.zoom, event);
+    return;
+  }
+  if (result.later !== undefined) {
+    const at = { x: event.x, y: event.y };
+    const notch = result.later;
+    wheelTimer = setTimeout(() => {
+      wheelTimer = undefined;
+      wheelState = undefined;
+      zoomBy(notch, at);
+    }, GESTURE_MS);
+    (wheelTimer as { unref?: () => void }).unref?.();
+  }
+}
+
+/**
+ * One zoom step at the pointer. The ticket under the pointer stays under it: the pin is a
+ * fraction of the ticket's box, so it scales with the box, and a pointer that is near no
+ * ticket falls back to keeping the pan relative to the spacing.
+ */
+function zoomBy(steps: number, at: { x: number; y: number }) {
   const before = zoom();
-  const next = stepZoom(before, direction === "up" ? 1 : -1);
+  const next = stepZoom(before, steps);
   if (next === before) return;
 
   const graph = snapshot().graph;
@@ -241,8 +325,8 @@ function zoomAt(event: {
     return;
   }
 
-  const base = { width: size.width, height: size.height, title: graph.title, selected: selected() ?? currentId() ?? "" };
-  const pointer = { x: event.x - size.x, y: event.y - size.y };
+  const base = { width: size.width, height: size.height, title: graph.title, selected: selected() ?? "" };
+  const pointer = { x: at.x - size.x, y: at.y - size.y };
   const current = mapHits(graph.tickets, { ...base, zoom: before, panX: pan().x, panY: pan().y });
   const pin = pinAt(current, pointer.x, pointer.y);
   const target = pin && mapHits(graph.tickets, { ...base, zoom: next }).find((hit) => hit.id === pin.id);
@@ -315,7 +399,7 @@ function buildFrame(width: number, height: number): Cell[][] {
     return cells;
   }
 
-  const options = { width, height, title: graph.title, selected: selected() ?? currentId() ?? "", panX: pan().x, panY: pan().y, zoom: zoom() };
+  const options = { width, height, title: graph.title, selected: selected() ?? "", panX: pan().x, panY: pan().y, zoom: zoom() };
   const painted = paintMap(graph.tickets, options);
   const color = palette(theme);
   return Array.from({ length: height }, (_, row) =>
@@ -345,6 +429,7 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       // Any button grabs and pans: a map has no context menu, so a right drag that does
       // nothing reads as broken. Only the left button can start a click, though, so a
       // right press never selects and never opens.
+      debug(`down ${event.x},${event.y} button=${event.button ?? "none"}`);
       drag = beginGrab(pan(), event.x, event.y);
       props.input.focus();
       const left = event.button === undefined || event.button === 0;
@@ -353,6 +438,7 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
         : undefined;
     },
     onMouseDrag: (event: { x: number; y: number }) => {
+      debug(`drag ${event.x},${event.y}`);
       if (!drag) return;
       if (press && (Math.abs(event.x - press.x) > DRAG_CELLS || Math.abs(event.y - press.y) > DRAG_CELLS)) {
         press.moved = true;
@@ -366,15 +452,17 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       repaint?.();
     },
     onMouseUp: () => {
+      debug("up");
       drag = undefined;
       const click = press;
       press = undefined;
       const result = resolveClick(click, lastClick, Date.now());
       lastClick = result.last;
-      if (result.select) selectTicket(result.select);
+      if (result.clear) applySelection(undefined);
+      if (result.select) applySelection(result.select);
       if (result.open) openTicket(result.open);
     },
-    onMouseScroll: zoomAt,
+    onMouseScroll: onWheel,
   };
 
   return (
@@ -473,6 +561,11 @@ export default {
               run: () => {
                 setPan(NO_PAN);
                 setZoom(DEFAULT_ZOOM);
+                // A map that opens starts on the frontier: the selection a previous visit
+                // left, or cleared, is not a decision about this one.
+                picked = false;
+                cancelWheel();
+                wheelState = undefined;
                 const opened = ctx.ui.panel.open(NAME, { presentation: "fullscreen" });
                 if (!opened) {
                   ctx.ui.toast.show({ variant: "info", message: "Open a session first: the map lives in a session panel" });
