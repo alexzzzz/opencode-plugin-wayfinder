@@ -8,7 +8,7 @@
  */
 
 import type { RGBA } from "@opentui/core";
-import { mapHits, paintMap, ROLES, type Role } from "../src/render.ts";
+import { paintMap, ROLES, type Role } from "../src/render.ts";
 import { palette, type ThemeColors } from "../src/palette.ts";
 import type { Ticket } from "../src/layout.ts";
 
@@ -47,7 +47,7 @@ const tickets: Ticket[] = base.map((ticket) => ({ ...ticket, parent: root.id }))
 const options = { width: 200, height: 60, title: "legend check", selected: "s1", zoom: 2 };
 const painted = paintMap(tickets, options);
 const card = painted.legend;
-const hits = new Map(mapHits(tickets, options).map((hit) => [hit.id, hit]));
+const hits = new Map(painted.hits.map((hit) => [hit.id, hit]));
 
 let failures = 0;
 const check = (label: string, ok: boolean) => {

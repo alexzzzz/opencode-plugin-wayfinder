@@ -8,7 +8,7 @@
  */
 
 import type { RGBA } from "@opentui/core";
-import { ROLES, mapHits, paintMap, renderMap, type Role } from "../src/render.ts";
+import { ROLES, paintMap, renderMap, type Role } from "../src/render.ts";
 import { palette, type ThemeColors } from "../src/palette.ts";
 import type { Ticket } from "../src/layout.ts";
 
@@ -36,7 +36,7 @@ const check = (label: string, ok: boolean) => {
 };
 
 const roleAt = (x: number, y: number): Role | undefined => painted.roles[y]?.[x];
-const hits = new Map(mapHits(graph, options).map((hit) => [hit.id, hit]));
+const hits = new Map(painted.hits.map((hit) => [hit.id, hit]));
 const boxOf = (id: string) => hits.get(id)!;
 
 // Every probe below reads a cell, so the boxes have to be on the panel at all.
@@ -66,7 +66,7 @@ corner("t6", "ready", "ready", "a ticket whose blocker is unknown (it cannot blo
 // coloured by how it ended, and an open one keeps its state.
 const far = { ...options, zoom: 0.5 };
 const farPainted = paintMap(graph, far);
-const farHits = new Map(mapHits(graph, far).map((hit) => [hit.id, hit]));
+const farHits = new Map(farPainted.hits.map((hit) => [hit.id, hit]));
 const farRole = (id: string) => farPainted.roles[farHits.get(id)!.y]?.[farHits.get(id)!.x];
 check(`a completed ticket is a green tick far out (got ${farRole("t1")})`, farRole("t1") === "done");
 check(`a dropped ticket is a red cross far out (got ${farRole("t8")})`, farRole("t8") === "dropped");
@@ -153,7 +153,7 @@ for (const width of [60, 80, 100, 140, 200]) {
     for (const zoom of [1, 1.5, 2, 3]) {
       const sized = { width, height, title: "stress", selected: "t3", zoom };
       const painting = paintMap(graph, sized);
-      for (const box of mapHits(graph, sized)) {
+      for (const box of painting.hits) {
         const cell = (column: number, row: number) => painting.rows[row]?.[column] ?? " ";
         for (let column = box.x; column < box.x + box.w; column++) {
           for (const row of [box.y, box.y + box.h - 1]) {

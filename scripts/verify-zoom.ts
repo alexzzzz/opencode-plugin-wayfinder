@@ -8,7 +8,7 @@
 import { frontierOf, layoutGraph, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
 import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
 import { scalePan } from "../src/pan.ts";
-import { mapHits } from "../src/render.ts";
+import { paintMap } from "../src/render.ts";
 import { mapFrame as renderMap, legendRect } from "./frame.ts";
 import { ZOOM_STEPS, clampZoom, formatZoom, isDefaultZoom, spaced, stepZoom } from "../src/zoom.ts";
 
@@ -61,7 +61,7 @@ check("zoom 1 draws the same frame as no zoom at all", plain === renderMap(ticke
 const glyphFrames = [0.5, 0.75].map((zoom) => ({
   zoom,
   frame: renderMap(tickets, { ...options, zoom }),
-  hits: mapHits(tickets, { ...options, zoom }),
+  hits: paintMap(tickets, { ...options, zoom }).hits,
 }));
 check(
   `the glyph levels carry all ${tickets.length} tickets (got ${glyphFrames.map((entry) => mapGlyphs(entry.frame, entry.hits)).join(", ")})`,
@@ -107,14 +107,14 @@ const bodyOf = (frame: string, box: { x: number; y: number; w: number; h: number
 // The overview is the box map too: it draws frames at 1x, and no name is ever cut —
 // a long one takes more rows instead.
 const overview = renderMap(tickets, { ...options, zoom: 1 });
-const overviewHits = mapHits(tickets, { ...options, zoom: 1 });
+const overviewHits = paintMap(tickets, { ...options, zoom: 1 }).hits;
 check("the overview draws boxes, not glyphs", /[┌╔]/.test(overview));
 check(
   `the overview writes every name whole (got "${overviewHits.map((hit) => bodyOf(overview, hit)).join(" | ")}")`,
   overviewHits.every((hit) => bodyOf(overview, hit) === titleOf(hit.id)),
 );
 check("no box cuts a name", !overviewHits.some((hit) => bodyOf(overview, hit).includes("…")));
-const detailHits = mapHits(tickets, { ...wide, zoom: 2 });
+const detailHits = paintMap(tickets, { ...wide, zoom: 2 }).hits;
 check(
   `the overview is narrower than the close view (${Math.max(...overviewHits.map((hit) => hit.x + hit.w))} < ${Math.max(...detailHits.map((hit) => hit.x + hit.w))})`,
   Math.max(...overviewHits.map((hit) => hit.x + hit.w)) < Math.max(...detailHits.map((hit) => hit.x + hit.w)),
@@ -124,13 +124,13 @@ check(
   boxed.every((entry) => entry.frame.includes("┌") && entry.frame.includes("Vertical") && entry.frame.includes("slice")),
 );
 check(
-  `the box levels carry all ${tickets.length} tickets (got ${boxed.map((entry) => mapGlyphs(entry.frame, mapHits(tickets, { ...wide, zoom: entry.zoom }))).join(", ")})`,
-  boxed.every((entry) => mapGlyphs(entry.frame, mapHits(tickets, { ...wide, zoom: entry.zoom })) === tickets.length),
+  `the box levels carry all ${tickets.length} tickets (got ${boxed.map((entry) => mapGlyphs(entry.frame, paintMap(tickets, { ...wide, zoom: entry.zoom }).hits)).join(", ")})`,
+  boxed.every((entry) => mapGlyphs(entry.frame, paintMap(tickets, { ...wide, zoom: entry.zoom }).hits) === tickets.length),
 );
 check(
   "the box levels write every name in its body",
   boxed.every((entry) =>
-    mapHits(tickets, { ...wide, zoom: entry.zoom }).every((hit) => bodyOf(entry.frame, hit) === titleOf(hit.id)),
+    paintMap(tickets, { ...wide, zoom: entry.zoom }).hits.every((hit) => bodyOf(entry.frame, hit) === titleOf(hit.id)),
   ),
 );
 
@@ -142,7 +142,7 @@ for (const width of [60, 80, 120, 220]) {
       const size = { width, height, title: "name check", selected, zoom };
       const frame = renderMap(tickets, size);
       const card = legendRect(tickets, size);
-      for (const hit of mapHits(tickets, size)) {
+      for (const hit of paintMap(tickets, size).hits) {
         // Only a box the panel shows whole can be read: a cropped box is a viewport
         // question, not a name question. The legend card covers its corner, so a box it
         // touches is cropped too.
@@ -158,13 +158,13 @@ check(`no panel size cuts a name (${cut.slice(0, 2).join(", ") || "none"})`, cut
 
 // One width for every box of a map, chosen so an average name takes two lines; a name
 // past that does not widen the boxes, it makes its own box taller.
-const widths = new Set(mapHits(tickets, { ...wide, zoom: 2 }).map((hit) => hit.w));
+const widths = new Set(paintMap(tickets, { ...wide, zoom: 2 }).hits.map((hit) => hit.w));
 const boxWidth = [...widths][0]!;
 check(`every box of a map has one width (got ${[...widths].join(", ")})`, widths.size === 1);
 check("every step renders without throwing", [...glyphFrames, ...boxed].every((entry) => entry.frame.length > 0));
 
 const meanTitle = Math.round(tickets.reduce((sum, ticket) => sum + ticket.title.length, 0) / tickets.length);
-const baseWidth = Math.min(...mapHits(tickets, { ...wide, zoom: 1 }).map((hit) => hit.w));
+const baseWidth = Math.min(...paintMap(tickets, { ...wide, zoom: 1 }).hits.map((hit) => hit.w));
 check(
   `the narrowest box holds an average name in two lines (${meanTitle} chars in ${baseWidth - 4} columns)`,
   baseWidth - 4 >= Math.ceil(meanTitle / 2),
@@ -176,7 +176,7 @@ const twoLines: Ticket[] = [
 const twoLineOptions = { width: 120, height: 20, title: "width check", selected: "t1", zoom: 2 };
 check(
   `a name of thirty characters takes two lines or fewer (${twoLines[0]!.title.length} in a ${boxWidth}-wide box)`,
-  mapHits(twoLines, twoLineOptions)[0]!.h <= 4,
+  paintMap(twoLines, twoLineOptions).hits[0]!.h <= 4,
 );
 
 const mixed: Ticket[] = [
@@ -192,7 +192,7 @@ const mixed: Ticket[] = [
   },
 ];
 const mixedOptions = { width: 120, height: 30, title: "height check", selected: "t1", zoom: 2 };
-const mixedHits = new Map(mapHits(mixed, mixedOptions).map((hit) => [hit.id, hit]));
+const mixedHits = new Map(paintMap(mixed, mixedOptions).hits.map((hit) => [hit.id, hit]));
 check(
   `a long name gets a taller box (${mixedHits.get("t1")?.h} vs ${mixedHits.get("t4")?.h})`,
   (mixedHits.get("t4")?.h ?? 0) > (mixedHits.get("t1")?.h ?? 0),
@@ -210,7 +210,7 @@ check(
 // the header marks the sides where the rest of the map continues.
 const small = { width: 60, height: 20, title: "cut check", selected, zoom: 2 };
 const smallHeader = renderMap(tickets, small).split("\n")[0] ?? "";
-check(`a narrow panel keeps the box width (${Math.max(...mapHits(tickets, small).map((hit) => hit.w))})`, mapHits(tickets, small).every((hit) => hit.w === boxWidth));
+check(`a narrow panel keeps the box width (${Math.max(...paintMap(tickets, small).hits.map((hit) => hit.w))})`, paintMap(tickets, small).hits.every((hit) => hit.w === boxWidth));
 check(`a map larger than the panel marks the cut sides (got ${smallHeader.match(/[▲▼◄►]+/)?.[0] ?? "none"})`, /[▲▼◄►]/.test(smallHeader));
 const roomy = { width: 400, height: 60, title: "cut check", selected, zoom: 2 };
 check("a map that fits marks nothing", !/[▲▼◄►]/.test(renderMap(tickets, roomy).split("\n")[0] ?? ""));
@@ -221,7 +221,7 @@ const longName = "A name long enough that one line cannot hold it";
 const single: Ticket[] = [{ id: "t1", title: longName, type: "task", status: "open", blockedBy: [] }];
 const wrapOptions = { width: 60, height: 20, title: "wrap check", selected: "t1", zoom: 2 };
 const wrappedFrame = renderMap(single, wrapOptions);
-const wrappedBox = mapHits(single, wrapOptions)[0]!;
+const wrappedBox = paintMap(single, wrapOptions).hits[0]!;
 const wrappedRows = wrappedFrame.split("\n");
 const bodyText = Array.from({ length: wrappedBox.h - 2 }, (_, index) => wrappedRows[wrappedBox.y + 1 + index] ?? "")
   .map((row) => row.slice(wrappedBox.x + 1, wrappedBox.x + wrappedBox.w - 1).trim())
@@ -243,7 +243,7 @@ const ladder: Ticket[] = [
   { id: "d", title: "Fourth", type: "task", status: "open", blockedBy: ["a", "b", "c"] },
 ];
 const ladderOptions = { width: 160, height: 40, title: "edge check", selected: "d", zoom: 2 };
-const ladderHits = new Map(mapHits(ladder, ladderOptions).map((hit) => [hit.id, hit]));
+const ladderHits = new Map(paintMap(ladder, ladderOptions).hits.map((hit) => [hit.id, hit]));
 const ladderRows = renderMap(ladder, ladderOptions).split("\n");
 const dBox = ladderHits.get("d")!;
 const entries = Array.from({ length: 3 }, (_, index) => ladderRows[dBox.y + 1 + index] ?? "");
@@ -310,7 +310,7 @@ check(
 // A boxed map fills the panel it is given: every column inside the width, and the
 // boxes spread over the height instead of crowding the header.
 const panel = { width: 160, height: 40, title: "fill check", selected };
-const panelHits = mapHits(tickets, { ...panel, zoom: 2 });
+const panelHits = paintMap(tickets, { ...panel, zoom: 2 }).hits;
 check(
   `the boxes stay inside a panel-width map (${Math.max(...panelHits.map((hit) => hit.x + hit.w))} <= ${panel.width})`,
   panelHits.every((hit) => hit.x >= 0 && hit.x + hit.w <= panel.width),
@@ -342,7 +342,7 @@ check(
 // wheel pins a ticket that is not under the pointer.
 const glyphOptions = { ...options, zoom: 0.5 };
 const glyphFrame = renderMap(tickets, glyphOptions);
-const glyphHits = mapHits(tickets, glyphOptions);
+const glyphHits = paintMap(tickets, glyphOptions).hits;
 check(`the map reports one target per ticket (got ${glyphHits.length})`, glyphHits.length === tickets.length);
 check("every glyph target sits on its glyph", glyphHits.every((hit) => /[●○◐✓✗]/.test(at(glyphFrame, hit.x, hit.y))));
 check(
@@ -352,7 +352,7 @@ check(
   ),
 );
 
-const boxHits = mapHits(tickets, { ...wide, zoom: 2 });
+const boxHits = paintMap(tickets, { ...wide, zoom: 2 }).hits;
 check(
   "every box target sits on a frame corner",
   boxHits.every((hit) => /[┌╔]/.test(at(boxed[1]!.frame, hit.x, hit.y))),
@@ -404,14 +404,14 @@ for (const from of ZOOM_STEPS) {
   for (const direction of [1, -1]) {
     const to = stepZoom(from, direction);
     if (to === from) continue;
-    for (const hit of mapHits(tickets, { ...wide, zoom: from })) {
+    for (const hit of paintMap(tickets, { ...wide, zoom: from }).hits) {
       for (const fraction of [0.1, 0.5, 0.9]) {
         const point = { x: hit.x + Math.floor(hit.w * fraction), y: hit.y + Math.floor(hit.h * fraction) };
-        const pin = pinAt(mapHits(tickets, { ...wide, zoom: from }), point.x, point.y);
-        const target = pin && mapHits(tickets, { ...wide, zoom: to }).find((entry) => entry.id === pin.id);
+        const pin = pinAt(paintMap(tickets, { ...wide, zoom: from }).hits, point.x, point.y);
+        const target = pin && paintMap(tickets, { ...wide, zoom: to }).hits.find((entry) => entry.id === pin.id);
         if (!pin || !target) continue;
         const pan = panToPin(pin, target, point);
-        const landed = pinAt(mapHits(tickets, { ...wide, zoom: to, panX: pan.x, panY: pan.y }), point.x, point.y);
+        const landed = pinAt(paintMap(tickets, { ...wide, zoom: to, panX: pan.x, panY: pan.y }).hits, point.x, point.y);
         probes++;
         if (!Number.isInteger(pan.x) || !Number.isInteger(pan.y)) fractional++;
         if (landed?.id !== pin.id) unanchored++;

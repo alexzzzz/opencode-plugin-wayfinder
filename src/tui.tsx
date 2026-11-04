@@ -20,7 +20,7 @@ import { panToPin, pinAt } from "./cursor.ts";
 import { DOUBLE_CLICK_MS, DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
-import { paintMap, mapHits } from "./render.ts";
+import { paintMap, sameView, type Painting, type ViewOptions } from "./render.ts";
 import { step, type Direction } from "./nav.ts";
 import { loadGithubMap } from "./source/github.ts";
 import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
@@ -77,8 +77,12 @@ let lastClick: Click | undefined;
  * the map, and the block would light up again half a minute later.
  */
 let picked = false;
-/** The panel rectangle from the last paint: the wheel needs it to find the pointer's cell. */
-let painted: { width: number; height: number; x: number; y: number } | undefined;
+/**
+ * The panel rectangle from the last paint, with the painting it painted and the tickets it
+ * drew: the wheel needs it to find the pointer's cell, and every read of the map's geometry
+ * comes from the same painting the eye saw.
+ */
+let painted: { painting: Painting; tickets: Ticket[]; x: number; y: number } | undefined;
 
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
@@ -141,9 +145,9 @@ function currentId(): string | undefined {
  * and the offsets from the live signals, so a cell means the same thing after a pan or a
  * zoom, whether a click or an arrow key asks.
  */
-function mapOptions() {
+function mapOptions(): ViewOptions | undefined {
   const graph = snapshot().graph;
-  const size = painted;
+  const size = painted?.painting.options;
   if (!graph || !size) return undefined;
   return {
     width: size.width,
@@ -158,16 +162,41 @@ function mapOptions() {
   };
 }
 
-/** Arrow keys walk the map as it is drawn: the block that way, not the next id. */
-function move(direction: Direction) {
+/**
+ * The painting for a view: the panel's own last painting when it was built for this very
+ * view and this very map, a fresh one otherwise. A refresh swaps the tickets without
+ * touching the view, and serving the old picture would name blocks that no longer exist,
+ * so the list is part of the match. A missed repaint then costs one layout pass, never a
+ * click answered from geometry the reader never saw.
+ */
+function paintingFor(options: ViewOptions): Painting {
+  const last = painted;
   const list = tickets();
+  if (last && last.tickets === list && sameView(last.painting.options, options)) return last.painting;
+  return paintMap(list, options);
+}
+
+/** The painting a screen point lands on, and the point in that painting's own cells. */
+function viewAt(point: { x: number; y: number }): { painting: Painting; x: number; y: number } | undefined {
   const options = mapOptions();
-  const anchor = selected() ?? currentId();
-  if (!list.length || !options || !anchor) return;
-  const next = step(mapHits(list, options), anchor, direction);
+  if (!options || !painted) return undefined;
+  return { painting: paintingFor(options), x: point.x - painted.x, y: point.y - painted.y };
+}
+
+/** Arrow keys walk the map as it is drawn: the block that way, not the next id. */
+function move(painting: Painting, from: string | undefined, direction: Direction) {
+  const next = from ? step(painting.hits, from, direction) : undefined;
   if (!next) return;
   setSelected(next);
   repaint?.();
+}
+
+/** A press of an arrow key against the painting on screen. */
+function stepKey(direction: Direction) {
+  const options = mapOptions();
+  const from = selected() ?? currentId();
+  if (!options || !from) return;
+  move(paintingFor(options), from, direction);
 }
 
 function nextFrontier() {
@@ -202,18 +231,25 @@ function openSelected() {
 }
 
 /**
- * The ticket under a screen cell. The panel rectangle comes from the last paint and the
- * offsets from the live signals, so a cell means the same thing after a pan or a zoom.
- * Only a cell inside a ticket counts: a click next to a box finds no ticket, and the
- * release clears the selection instead (see `resolveClick`).
+ * The ticket under a cell of a painting. Only a cell inside a ticket counts: a click next
+ * to a box finds no ticket, and the release clears the selection instead (see
+ * `resolveClick`).
  */
-function ticketAt(x: number, y: number): string | undefined {
-  const graph = snapshot().graph;
-  const size = painted;
-  const options = mapOptions();
-  if (!graph || !size || !options) return undefined;
-  const pin = pinAt(mapHits(graph.tickets, options), x - size.x, y - size.y);
+function ticketAt(painting: Painting, x: number, y: number): string | undefined {
+  const pin = pinAt(painting.hits, x, y);
   return pin?.fx === undefined ? undefined : pin.id;
+}
+
+/**
+ * The pan that keeps a block under the pointer when the selection changes: `painting` is
+ * the frame on screen, `view` the view being selected, and `pan` the offset the reader had.
+ * Each side is one painting, so the distance is read from one layout pass per view.
+ */
+function compensation(painting: Painting, anchor: string | undefined, view: ViewOptions, pan: Pan): Pan | undefined {
+  const was = anchor ? painting.hits.find((hit) => hit.id === anchor) : undefined;
+  const now = anchor ? paintingFor(view).hits.find((hit) => hit.id === anchor) : undefined;
+  if (!was || !now || (was.x === now.x && was.y === now.y)) return undefined;
+  return { x: pan.x + (was.x - now.x), y: pan.y + (was.y - now.y) };
 }
 
 /**
@@ -221,25 +257,20 @@ function ticketAt(x: number, y: number): string | undefined {
  * panel is laid out centred on the selection, so a plain `setSelected` would scroll the
  * block the user just clicked away from the cursor, and the second click of a double click
  * would land on something else. Clearing does the same: the map stays where the eye left
- * it instead of jumping to a corner. The compensating pan is the distance a block moved.
+ * it instead of jumping to a corner.
  */
 function applySelection(id: string | undefined) {
-  const graph = snapshot().graph;
-  const size = painted;
+  const options = mapOptions();
   const before = selected();
+  const showing = options ? paintingFor(options) : undefined;
   const offset = pan();
   picked = true;
   setSelected(id);
-  if (graph && size && before !== id) {
-    const base = { width: size.width, height: size.height, title: graph.title, panX: offset.x, panY: offset.y, zoom: zoom() };
+  if (showing) {
     // Any block tells how far the layout moved; the one that was selected is the one the
     // eye is on, so it is the one that has to stay put.
-    const anchor = id ?? before;
-    const was = anchor ? mapHits(graph.tickets, { ...base, selected: before ?? "" }).find((hit) => hit.id === anchor) : undefined;
-    const now = anchor ? mapHits(graph.tickets, { ...base, selected: id ?? "" }).find((hit) => hit.id === anchor) : undefined;
-    if (was && now && (was.x !== now.x || was.y !== now.y)) {
-      setPan({ x: offset.x + (was.x - now.x), y: offset.y + (was.y - now.y) });
-    }
+    const next = compensation(showing, id ?? before, { ...showing.options, selected: id ?? "" }, offset);
+    if (next) setPan(next);
   }
   repaint?.();
 }
@@ -292,7 +323,7 @@ function onWheel(event: {
     return;
   }
   if (result.zoom !== undefined) {
-    zoomBy(result.zoom, event);
+    wheelAt({ x: event.x, y: event.y }, result.zoom);
     return;
   }
   if (result.later !== undefined) {
@@ -301,42 +332,50 @@ function onWheel(event: {
     wheelTimer = setTimeout(() => {
       wheelTimer = undefined;
       wheelState = undefined;
-      zoomBy(notch, at);
+      wheelAt(at, notch);
     }, GESTURE_MS);
     (wheelTimer as { unref?: () => void }).unref?.();
   }
 }
 
 /**
- * One zoom step at the pointer. The ticket under the pointer stays under it: the pin is a
- * fraction of the ticket's box, so it scales with the box, and a pointer that is near no
- * ticket falls back to keeping the pan relative to the spacing.
+ * One zoom step at a pointer inside a painting. The ticket under the pointer stays under
+ * it: the pin is a fraction of the ticket's box, so it scales with the box, and a pointer
+ * that is near no ticket falls back to keeping the pan relative to the spacing.
  */
-function zoomBy(steps: number, at: { x: number; y: number }) {
-  const before = zoom();
-  const next = stepZoom(before, steps);
-  if (next === before) return;
+function zoomAt(
+  painting: Painting,
+  pointer: { x: number; y: number },
+  steps: number,
+): { zoom: number; pan: Pan } | undefined {
+  const from = painting.options.zoom ?? DEFAULT_ZOOM;
+  const to = stepZoom(from, steps);
+  if (to === from) return undefined;
 
-  const graph = snapshot().graph;
-  const size = painted;
-  if (!graph || !size) {
-    setZoom(next);
+  const pin = pinAt(painting.hits, pointer.x, pointer.y);
+  // The pan that lands the pin is measured from the unpanned layout, so the target view
+  // carries no pan of its own and `panToPin` replaces the pan instead of adding to it.
+  const target = pin
+    ? paintingFor({ ...painting.options, zoom: to, panX: 0, panY: 0 }).hits.find((hit) => hit.id === pin.id)
+    : undefined;
+  const offset = { x: painting.options.panX ?? 0, y: painting.options.panY ?? 0 };
+  if (!pin || !target) return { zoom: to, pan: scalePan(offset, to / from) };
+  return { zoom: to, pan: panToPin(pin, target, pointer) };
+}
+
+/** A wheel notch or a finger's pan at a screen point: the painting decides, the panel stores. */
+function wheelAt(point: { x: number; y: number }, steps: number) {
+  const view = viewAt(point);
+  if (!view) {
+    // No picture yet: the zoom still moves, so the first frame opens at the new level.
+    setZoom(stepZoom(zoom(), steps));
     repaint?.();
     return;
   }
-
-  const base = { width: size.width, height: size.height, title: graph.title, selected: selected() ?? "" };
-  const pointer = { x: at.x - size.x, y: at.y - size.y };
-  const current = mapHits(graph.tickets, { ...base, zoom: before, panX: pan().x, panY: pan().y });
-  const pin = pinAt(current, pointer.x, pointer.y);
-  const target = pin && mapHits(graph.tickets, { ...base, zoom: next }).find((hit) => hit.id === pin.id);
-
-  setZoom(next);
-  if (!pin || !target) {
-    setPan((offset) => scalePan(offset, next / before));
-  } else {
-    setPan(panToPin(pin, target, pointer));
-  }
+  const next = zoomAt(view.painting, view, steps);
+  if (!next) return;
+  setZoom(next.zoom);
+  setPan(next.pan);
   repaint?.();
 }
 
@@ -361,7 +400,7 @@ function handleKey(event: KeyEvent) {
     case "left":
     case "down":
     case "right":
-      move(name);
+      stepKey(name);
       return;
     case "tab":
       nextFrontier();
@@ -382,7 +421,7 @@ function handleKey(event: KeyEvent) {
   }
 }
 
-function buildFrame(width: number, height: number): Cell[][] {
+function buildFrame(width: number, height: number): { cells: Cell[][]; painting?: Painting } {
   const theme = context!.theme;
   const blank = (): Cell[][] =>
     Array.from({ length: height }, () =>
@@ -396,19 +435,28 @@ function buildFrame(width: number, height: number): Cell[][] {
     for (let column = 0; column < Math.min(width, line.length); column++) {
       cells[1]![column] = { ch: line[column]!, fg: theme.text.muted, bg: theme.background.base };
     }
-    return cells;
+    return { cells };
   }
 
-  const options = { width, height, title: graph.title, selected: selected() ?? "", panX: pan().x, panY: pan().y, zoom: zoom() };
-  const painted = paintMap(graph.tickets, options);
+  const options: ViewOptions = {
+    width,
+    height,
+    title: graph.title,
+    selected: selected() ?? "",
+    panX: pan().x,
+    panY: pan().y,
+    zoom: zoom(),
+  };
+  const painting = paintingFor(options);
   const color = palette(theme);
-  return Array.from({ length: height }, (_, row) =>
+  const cells = Array.from({ length: height }, (_, row) =>
     Array.from({ length: width }, (_, column) => ({
-      ch: painted.rows[row]?.[column] ?? " ",
-      fg: color[painted.roles[row]?.[column] ?? "chrome"],
+      ch: painting.rows[row]?.[column] ?? " ",
+      fg: color[painting.roles[row]?.[column] ?? "chrome"],
       bg: theme.background.base,
     })),
   );
+  return { cells, painting };
 }
 
 function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }) {
@@ -433,8 +481,9 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       drag = beginGrab(pan(), event.x, event.y);
       props.input.focus();
       const left = event.button === undefined || event.button === 0;
+      const view = viewAt(event);
       press = left
-        ? { x: event.x, y: event.y, id: ticketAt(event.x, event.y), moved: false }
+        ? { x: event.x, y: event.y, id: view ? ticketAt(view.painting, view.x, view.y) : undefined, moved: false }
         : undefined;
     },
     onMouseDrag: (event: { x: number; y: number }) => {
@@ -474,8 +523,11 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       {...mouse}
       renderAfter={function (this: Paintable, buffer: OptimizedBuffer) {
         if (this.width <= 0 || this.height <= 0) return;
-        painted = { width: this.width, height: this.height, x: this.screenX, y: this.screenY };
-        const cells = buildFrame(this.width, this.height);
+        const { cells, painting } = buildFrame(this.width, this.height);
+        // The panel keeps the painting it just drew, with the cell it started at: every
+        // later click, key and notch reads this one instead of laying the map out again.
+        const list = snapshot().graph?.tickets;
+        if (painting && list) painted = { painting, tickets: list, x: this.screenX, y: this.screenY };
         for (let row = 0; row < cells.length; row++) {
           for (let column = 0; column < cells[row]!.length; column++) {
             const cell = cells[row]![column]!;

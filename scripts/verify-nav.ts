@@ -9,7 +9,7 @@
 
 import { step, type Direction } from "../src/nav.ts";
 import type { Target } from "../src/cursor.ts";
-import { mapHits } from "../src/render.ts";
+import { paintMap } from "../src/render.ts";
 import type { Ticket } from "../src/layout.ts";
 
 let failures = 0;
@@ -54,7 +54,7 @@ const tickets: Ticket[] = [
   { id: "t6", title: "Panning", type: "task", status: "open", blockedBy: ["t4"] },
 ];
 const options = { width: 120, height: 40, title: "nav check", selected: "t1", zoom: 1 };
-const hits = mapHits(tickets, options);
+const hits = paintMap(tickets, options).hits;
 const centre = (hit: Target) => ({ x: hit.x + hit.w / 2, y: hit.y + hit.h / 2 });
 const right = step(hits, "t1", "right");
 const rightHit = hits.find((hit) => hit.id === right)!;
@@ -71,7 +71,7 @@ check(
 
 // Same rules one zoom out, where a ticket is a single cell and its number.
 const far = { ...options, zoom: 0.5, selected: "t2" };
-const farHits = mapHits(tickets, far);
+const farHits = paintMap(tickets, far).hits;
 const farRight = step(farHits, "t2", "right");
 const farRightHit = farHits.find((hit) => hit.id === farRight)!;
 check(

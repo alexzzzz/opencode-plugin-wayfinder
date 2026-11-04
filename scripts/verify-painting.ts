@@ -1,0 +1,169 @@
+/**
+ * The painting is the frame and the geometry it was drawn from.
+ *
+ * A painting reports the view it was built for, its layout in layout coordinates, the
+ * offset from those coordinates to the panel, and one rectangle per ticket. A rectangle
+ * that drifts from the pixels makes a click land on a block the reader never pointed at,
+ * and nothing on screen looks broken when it happens, so this check joins the two: the
+ * cells inside a ticket's rectangle must carry that ticket's id, no two rectangles may
+ * share a cell, and a cell outside every rectangle must name no ticket.
+ */
+
+import { paintMap, sameView, shortId, type Painting } from "../src/render.ts";
+import { pinAt } from "../src/cursor.ts";
+import type { Ticket, TicketType } from "../src/layout.ts";
+
+const ticket = (id: string, title: string, type: TicketType, blockedBy: string[] = []): Ticket => ({
+  id,
+  title,
+  type,
+  status: "open",
+  blockedBy,
+});
+
+// A map shaped like the real ones: a root card, a hub that feeds a fan, a dependency that
+// skips a column, and a name long enough to wrap.
+const graph: Ticket[] = [
+  { id: "gh:100", title: "Map of the new shell", type: "map", status: "open", blockedBy: [] },
+  ticket("gh:101", "Inventory of the current shell", "research"),
+  ticket("gh:102", "Tokens for two themes", "grilling", ["gh:101"]),
+  ticket("gh:103", "One shell for every page", "task", ["gh:101"]),
+  ticket("gh:104", "Discussion of the third screen", "grilling", ["gh:102"]),
+  ticket("gh:105", "Discussion of the fourth screen", "grilling", ["gh:102"]),
+  ticket("gh:106", "Discussion of the fifth screen", "grilling", ["gh:102"]),
+  ticket("gh:107", "Implementation of the third screen", "task", ["gh:103", "gh:104"]),
+  ticket("gh:108", "Implementation of the fourth screen", "task", ["gh:103", "gh:105"]),
+  ticket("gh:109", "Implementation of the fifth screen", "task", ["gh:103", "gh:106"]),
+  ticket("gh:110", "A name long enough that one line cannot hold it anywhere", "task", ["gh:107"]),
+  ticket("gh:111", "Cleanup", "task", ["gh:108", "gh:109"]),
+];
+
+const sizes = [
+  [400, 60],
+  [160, 40],
+  [100, 32],
+  [60, 24],
+] as const;
+const zooms = [0.5, 0.75, 1, 1.5, 2, 3] as const;
+
+let failures = 0;
+const check = (label: string, ok: boolean) => {
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${label}`);
+};
+
+/** What the panel's click resolution asks: the ticket whose rectangle holds the cell. */
+function resolve(painting: Painting, x: number, y: number): string | undefined {
+  const pin = pinAt(painting.hits, x, y);
+  return pin?.fx === undefined ? undefined : pin.id;
+}
+
+// The painting names the view it was built for, defaults included: a panel that compares
+// the painting's options with the live view has to see the same numbers it paints from.
+const view = { width: 160, height: 40, title: "painting check", selected: "gh:103", zoom: 2 };
+const painting = paintMap(graph, view);
+check(
+  `a painting reports the view it was built for (got ${JSON.stringify(painting.options)})`,
+  sameView(painting.options, view),
+);
+
+// A second view is a second painting: nothing here may hand back the first.
+const other = paintMap(graph, { ...view, selected: "gh:105", panX: 2, panY: -1, zoom: 1 });
+check(
+  `a painting of another view reports that view (got ${other.options?.selected} at ${other.options?.zoom}x)`,
+  other.options?.selected === "gh:105" && other.options?.zoom === 1 && other.options?.panX === 2,
+);
+check("a painting of another view is another painting", other !== painting && !sameView(other.options, view));
+
+// The offset is stated: layout coordinates plus the painting's offset are panel cells.
+const offsetHits = graph.map((entry) => {
+  const node = painting.layout.byId.get(entry.id);
+  const hit = painting.hits.find((candidate) => candidate.id === entry.id);
+  if (!node || !hit) return `${entry.id} missing`;
+  if (hit.x !== node.x + painting.dx || hit.y !== node.y + painting.dy) return `${entry.id} at ${hit.x},${hit.y}`;
+  if (hit.w !== node.w || hit.h !== node.h) return `${entry.id} sized ${hit.w}x${hit.h}`;
+  return undefined;
+}).filter((problem): problem is string => problem !== undefined);
+check(`the offset places the layout in the panel (${offsetHits.slice(0, 3).join("; ") || "stated"})`, offsetHits.length === 0);
+
+// Every rectangle, at every panel size and zoom: the cells it names, the cells it holds,
+// and the cells outside it. Each failure keeps its own list, so a red line names its cause.
+const missing: string[] = [];
+const unwritten: string[] = [];
+const unresolved: string[] = [];
+const shared: string[] = [];
+const stray: string[] = [];
+const problems = { count: 0, text: 0, inside: 0, overlap: 0, outside: 0 };
+
+for (const [width, height] of sizes) {
+  for (const zoom of zooms) {
+    const options = { width, height, title: "painting check", selected: "gh:103", zoom };
+    const sized = paintMap(graph, options);
+    const label = `${width}x${height}@${zoom}x`;
+    if (sized.hits.length !== graph.length) {
+      problems.count++;
+      missing.push(`${label} ${sized.hits.length} of ${graph.length} rectangles`);
+      continue;
+    }
+
+    // Cells owned by a rectangle, in panel coordinates.
+    const owner = new Map<string, string>();
+    for (const hit of sized.hits) {
+      for (let y = Math.max(0, hit.y); y < Math.min(height, hit.y + hit.h); y++) {
+        for (let x = Math.max(0, hit.x); x < Math.min(width, hit.x + hit.w); x++) {
+          const key = `${x},${y}`;
+          const holder = owner.get(key);
+          if (holder !== undefined && holder !== hit.id) {
+            problems.overlap++;
+            shared.push(`${label} ${holder} and ${hit.id} share ${key}`);
+          }
+          owner.set(key, hit.id);
+          // A cell of a rectangle has to resolve to the ticket that rectangle names.
+          const got = resolve(sized, x, y);
+          if (got !== hit.id) {
+            problems.inside++;
+            unresolved.push(`${label} ${key} in ${hit.id} resolves to ${got ?? "none"}`);
+          }
+        }
+      }
+    }
+
+    // The block's id is written inside its own rectangle. A rectangle the panel crops or
+    // the legend card covers can lose the id, so only a whole, uncovered one is read: a
+    // cropped block is a viewport question, not a geometry one.
+    const card = sized.legend;
+    for (const hit of sized.hits) {
+      if (hit.x < 0 || hit.y < 0 || hit.x + hit.w > width || hit.y + hit.h > height) continue;
+      if (card && hit.x < card.x + card.width && hit.x + hit.w > card.x && hit.y < card.y + card.height) continue;
+      const text = Array.from({ length: hit.h }, (_, row) => (sized.rows[hit.y + row] ?? "").slice(hit.x, hit.x + hit.w))
+        .join("\n");
+      if (!text.includes(shortId(hit.id))) {
+        problems.text++;
+        unwritten.push(`${label} ${hit.id} is not written in its rectangle`);
+      }
+    }
+
+    // A cell outside every rectangle names no ticket: the gaps between blocks, the header
+    // and the chrome belong to no block, whatever a click does with them.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (owner.has(`${x},${y}`)) continue;
+        const got = resolve(sized, x, y);
+        if (got !== undefined) {
+          problems.outside++;
+          stray.push(`${label} ${x},${y} outside every rectangle resolves to ${got}`);
+        }
+      }
+    }
+  }
+}
+
+const say = (list: string[]) => list.slice(0, 3).join("; ") || "none";
+check(`every view reports one rectangle per ticket (${problems.count} bad views; ${say(missing)})`, problems.count === 0);
+check(`every rectangle holds the cells of its ticket (${problems.text} bad; ${say(unwritten)})`, problems.text === 0);
+check(`every cell of a rectangle resolves to its ticket (${problems.inside} bad; ${say(unresolved)})`, problems.inside === 0);
+check(`two rectangles never share a cell (${problems.overlap} shared; ${say(shared)})`, problems.overlap === 0);
+check(`a cell outside every rectangle names no ticket (${problems.outside} bad; ${say(stray)})`, problems.outside === 0);
+
+console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
+process.exit(failures === 0 ? 0 : 1);
