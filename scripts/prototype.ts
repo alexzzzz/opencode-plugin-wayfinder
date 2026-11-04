@@ -1,7 +1,9 @@
 /**
  * Prototype harness: a synthetic 40-ticket wayfinder map rendered at the sizes a
- * real panel gets, at the zoom steps that change what a ticket shows. Run with
- * `bun scripts/prototype.ts`.
+ * real panel gets, at the zoom steps that change what a ticket shows.
+ *
+ * `bun scripts/prototype.ts` writes `notes/frames.txt` and prints a one-line summary.
+ * Add `--print` to see the frames themselves.
  */
 
 import { writeFileSync } from "node:fs";
@@ -91,14 +93,18 @@ const frames: Array<[string, string]> = [
   ["boxes · fullscreen 150x45 · 2x", renderMap(graph, { width: 150, height: 45, title, selected, zoom: 2 })],
 ];
 
-for (const [label, frame] of frames) {
-  console.log(`\n=== ${label} ===`);
-  console.log(frame);
-}
-
-// The frames are the record this repo reads changes against, so the script that prints
-// them also writes them: a recorded picture no command regenerates is a picture nobody
-// can trust. The file keeps the CRLF the repository stores it with, so regenerating it
-// shows the drawing that moved and not every line of the file.
 const record = frames.map(([label, frame]) => `\n=== ${label} ===\n${frame}`).join("\n") + "\n";
-writeFileSync(new URL("../notes/frames.txt", import.meta.url), record.replace(/\n/g, "\r\n"), "utf8");
+const written = new URL("../notes/frames.txt", import.meta.url);
+writeFileSync(written, record.replace(/\n/g, "\r\n"), "utf8");
+
+// The frames are the record this repo reads changes against, so the command that rebuilds
+// them writes them. Printing is the exception: a reader who wants the picture passes
+// `--print`, and an agent that only needs to know the record is current reads one line.
+if (process.argv.includes("--print")) {
+  for (const [label, frame] of frames) {
+    console.log(`\n=== ${label} ===`);
+    console.log(frame);
+  }
+} else {
+  console.log(`${frames.length} frames written to notes/frames.txt — pass --print to see them`);
+}
