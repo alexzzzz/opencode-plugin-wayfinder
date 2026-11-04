@@ -12,7 +12,7 @@ Frames produced by the prototype are in [frames.txt](./frames.txt). Rebuild them
 | File | Role |
 | --- | --- |
 | `src/layout.ts` | Pure layout: layering, ordering, edge routing. No terminal, no renderer. |
-| `src/render.ts` | Cell grid with box-drawing merge, the overview, the detail view. Pure strings out. |
+| `src/render.ts` | Cell grid with box-drawing merge and the picture at every zoom. Returns the painting: rows and roles, one rectangle per ticket, the layout, its offset, and the view it was built for. |
 | `scripts/prototype.ts` | A synthetic 40-ticket map, rendered at 80×30, 150×45 and 62×24. |
 
 Both modules are renderer-agnostic on purpose: the TUI layer from the #2 sketch writes the same

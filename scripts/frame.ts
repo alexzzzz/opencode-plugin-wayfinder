@@ -1,13 +1,15 @@
-import { paintMap, type ViewOptions } from "../src/render.ts";
-import type { Ticket } from "../src/layout.ts";
+import type { Painting } from "../src/render.ts";
 
 /**
  * The frame a map check should read. The legend card is chrome drawn on top of the map,
  * so its cells are cut out here: a ticket under the card is off the visible map, exactly
  * like one that runs past the panel edge, and not a ticket whose name was shortened.
+ *
+ * A check passes the painting it drew with, so the rows and the geometry it asserts on
+ * come from one layout pass: a second `paintMap` call could read a frame that was never
+ * drawn beside the one that was.
  */
-export function mapFrame(tickets: Ticket[], options: ViewOptions): string {
-  const painting = paintMap(tickets, options);
+export function mapFrame(painting: Painting): string {
   const card = painting.legend;
   const rows = painting.rows.map((row) => [...row]);
   if (card) {
@@ -18,9 +20,4 @@ export function mapFrame(tickets: Ticket[], options: ViewOptions): string {
     }
   }
   return rows.map((row) => row.join("")).join("\n");
-}
-
-/** The cells the legend card covers, for a check that has to skip a box under it. */
-export function legendRect(tickets: Ticket[], options: ViewOptions) {
-  return paintMap(tickets, options).legend;
 }

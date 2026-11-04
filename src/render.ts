@@ -22,7 +22,7 @@ import {
   type Ticket,
 } from "./layout.ts";
 import { DEFAULT_ZOOM, formatZoom, isDefaultZoom, spaced } from "./zoom.ts";
-import type { Target } from "./cursor.ts";
+import { pinAt, type Target } from "./cursor.ts";
 
 const N = 1;
 const E = 2;
@@ -495,25 +495,43 @@ export interface ViewOptions {
   zoom?: number;
 }
 
+/**
+ * The one place a view is spelled out. Every option arrives with its default applied, so
+ * two views for the same picture are equal field by field, and a new option joins the
+ * comparison below by being added here and nowhere else.
+ */
+export function viewOptions(options: ViewOptions) {
+  return {
+    width: options.width,
+    height: options.height,
+    title: options.title,
+    selected: options.selected,
+    panX: options.panX ?? 0,
+    panY: options.panY ?? 0,
+    zoom: options.zoom ?? DEFAULT_ZOOM,
+  };
+}
+
+/** A view with every option resolved: what a painting carries and the panel compares. */
+export type ResolvedView = ReturnType<typeof viewOptions>;
+
+/** The fields a view is made of, read from the builder so no list has to be kept by hand. */
+const VIEW_FIELDS = Object.keys(viewOptions({ width: 0, height: 0, title: "", selected: "" })) as (keyof ResolvedView)[];
+
 /** Header label for the zoom, shown only when it is not the default. */
 function zoomLabel(zoom: number): string {
   return isDefaultZoom(zoom) ? "" : formatZoom(zoom);
 }
 
 /**
- * Whether two views paint the same frame: equality over every option the paint reads.
- * This is the panel's staleness test for the painting it keeps, and the whole of it.
+ * Whether two views paint the same frame: equality over every field `viewOptions` produces.
+ * This compares the views alone; the panel's staleness test also asks whether the painting
+ * drew the same tickets, and both halves live in `canReuse`.
  */
 export function sameView(one: ViewOptions, other: ViewOptions): boolean {
-  return (
-    one.width === other.width &&
-    one.height === other.height &&
-    one.title === other.title &&
-    one.selected === other.selected &&
-    (one.panX ?? 0) === (other.panX ?? 0) &&
-    (one.panY ?? 0) === (other.panY ?? 0) &&
-    (one.zoom ?? 1) === (other.zoom ?? 1)
-  );
+  const left = viewOptions(one);
+  const right = viewOptions(other);
+  return VIEW_FIELDS.every((field) => left[field] === right[field]);
 }
 
 /**
@@ -788,13 +806,45 @@ export interface Painting {
    *  layout's cells adds this deliberately. */
   dx: number;
   dy: number;
-  /** The view this painting was built for; equality over it is the whole staleness test. */
-  options: ViewOptions;
+  /** The view this painting was built for, every option resolved. */
+  options: ResolvedView;
+}
+
+/**
+ * The ticket a cell of a painting names, or none. Only a cell inside a ticket's rectangle
+ * counts: a click beside a box must not select the nearest one, so the caller clears the
+ * selection instead. Both the panel and the check read this one answer.
+ */
+export function ticketAt(painting: Painting, x: number, y: number): string | undefined {
+  const pin = pinAt(painting.hits, x, y);
+  return pin?.fx === undefined ? undefined : pin.id;
+}
+
+/** A painting and the tickets it drew: what the panel keeps between frames. */
+export interface CachedPainting {
+  readonly painting: Painting;
+  readonly tickets: readonly Ticket[];
+}
+
+/**
+ * Whether a cached painting may answer for the current view. A match needs both halves:
+ * the painting must have been built for this view, and it must have drawn these tickets.
+ * A refresh swaps the tickets without touching the view, and the old picture would name
+ * blocks that no longer exist, so identity of the list is part of the question.
+ */
+export function canReuse(
+  cached: CachedPainting | undefined,
+  tickets: readonly Ticket[],
+  view: ViewOptions,
+): boolean {
+  if (!cached) return false;
+  return cached.tickets === tickets && sameView(cached.painting.options, view);
 }
 
 export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
-  const frame = new Frame(options.width, options.height);
-  const map = scene(tickets, options);
+  const view = viewOptions(options);
+  const frame = new Frame(view.width, view.height);
+  const map = scene(tickets, view);
   const frontier = frontierOf(tickets);
   const byId = new Map(tickets.map((t) => [t.id, t]));
   const hits: Target[] = map.layout.nodes.map((node) => ({
@@ -815,7 +865,7 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   const arrows: Arrow[] = [];
   const refs: Label[] = [];
   for (const edge of map.layout.edges) {
-    drawEdge(frame, edge, map.dx, map.dy, edgeRole(edge, options.selected), map.boxed ? "box" : "glyph", arrows, refs);
+    drawEdge(frame, edge, map.dx, map.dy, edgeRole(edge, view.selected), map.boxed ? "box" : "glyph", arrows, refs);
   }
   // A reference owns its cells: a later wire crossing them must not scribble over the
   // number, so every label goes on after the wires and before the arrowheads.
@@ -830,24 +880,24 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
     const entry = byId.get(node.id);
     if (!entry) continue;
     const placed = { ...node, x: node.x + map.dx, y: node.y + map.dy };
-    const selected = node.id === options.selected;
+    const selected = node.id === view.selected;
     if (map.boxed) drawBox(frame, entry, placed, frontier, selected);
     else drawGlyph(frame, entry, placed, frontier, selected);
   }
 
   frame.blankRow(0);
-  frame.blankRow(options.height - 2);
-  frame.blankRow(options.height - 1);
+  frame.blankRow(view.height - 2);
+  frame.blankRow(view.height - 1);
   frame.limit = Number.POSITIVE_INFINITY;
-  const cut = cutLabel(map.layout, map.dx, map.dy, options, map.area);
+  const cut = cutLabel(map.layout, map.dx, map.dy, view, map.area);
   const right = [cut, zoomLabel(map.zoom)].filter(Boolean).join(" ");
-  header(frame, options.title, right);
+  header(frame, view.title, right);
   footer(frame, "wheel zoom  drag pans  enter open  q close");
-  const legend = legendPlan(options.height);
+  const legend = legendPlan(view.height);
   const card = drawLegend(frame, legend);
   if (map.layout.warnings.length) {
-    const room = legend.entries.length ? options.width - legend.width - 3 : options.width - 2;
-    frame.text(1, options.height - 2, clip(`! ${map.layout.warnings[0]}`, room), room, "warning");
+    const room = legend.entries.length ? view.width - legend.width - 3 : view.width - 2;
+    frame.text(1, view.height - 2, clip(`! ${map.layout.warnings[0]}`, room), room, "warning");
   }
   return {
     rows: frame.rows(),
@@ -857,7 +907,7 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
     layout: map.layout,
     dx: map.dx,
     dy: map.dy,
-    options,
+    options: view,
   };
 }
 

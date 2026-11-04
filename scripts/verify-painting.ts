@@ -9,8 +9,7 @@
  * share a cell, and a cell outside every rectangle must name no ticket.
  */
 
-import { paintMap, sameView, shortId, type Painting } from "../src/render.ts";
-import { pinAt } from "../src/cursor.ts";
+import { canReuse, paintMap, sameView, shortId, ticketAt } from "../src/render.ts";
 import type { Ticket, TicketType } from "../src/layout.ts";
 
 const ticket = (id: string, title: string, type: TicketType, blockedBy: string[] = []): Ticket => ({
@@ -52,12 +51,6 @@ const check = (label: string, ok: boolean) => {
   console.log(`${ok ? "ok  " : "FAIL"} ${label}`);
 };
 
-/** What the panel's click resolution asks: the ticket whose rectangle holds the cell. */
-function resolve(painting: Painting, x: number, y: number): string | undefined {
-  const pin = pinAt(painting.hits, x, y);
-  return pin?.fx === undefined ? undefined : pin.id;
-}
-
 // The painting names the view it was built for, defaults included: a panel that compares
 // the painting's options with the live view has to see the same numbers it paints from.
 const view = { width: 160, height: 40, title: "painting check", selected: "gh:103", zoom: 2 };
@@ -74,6 +67,16 @@ check(
   other.options?.selected === "gh:105" && other.options?.zoom === 1 && other.options?.panX === 2,
 );
 check("a painting of another view is another painting", other !== painting && !sameView(other.options, view));
+
+// The cache decision: a painting answers for a view only when it was built for it and drew
+// the same tickets. A refresh swaps the tickets without touching the view, and the old
+// picture would name blocks that no longer exist, so both halves of the question are asked
+// in one named place.
+const cached = { painting, tickets: graph };
+check("a painting is reused for the view it was built for", canReuse(cached, graph, view));
+check("a painting is not reused for another view", !canReuse(cached, graph, { ...view, zoom: 1 }));
+check("a painting is not reused once the tickets changed", !canReuse(cached, [...graph], view));
+check("nothing is reused when nothing was painted", !canReuse(undefined, graph, view));
 
 // The offset is stated: layout coordinates plus the painting's offset are panel cells.
 const offsetHits = graph.map((entry) => {
@@ -93,7 +96,8 @@ const unwritten: string[] = [];
 const unresolved: string[] = [];
 const shared: string[] = [];
 const stray: string[] = [];
-const problems = { count: 0, text: 0, inside: 0, overlap: 0, outside: 0 };
+const idle: string[] = [];
+const problems = { count: 0, text: 0, inside: 0, overlap: 0, outside: 0, unread: 0 };
 
 for (const [width, height] of sizes) {
   for (const zoom of zooms) {
@@ -119,7 +123,7 @@ for (const [width, height] of sizes) {
           }
           owner.set(key, hit.id);
           // A cell of a rectangle has to resolve to the ticket that rectangle names.
-          const got = resolve(sized, x, y);
+          const got = ticketAt(sized, x, y);
           if (got !== hit.id) {
             problems.inside++;
             unresolved.push(`${label} ${key} in ${hit.id} resolves to ${got ?? "none"}`);
@@ -130,11 +134,21 @@ for (const [width, height] of sizes) {
 
     // The block's id is written inside its own rectangle. A rectangle the panel crops or
     // the legend card covers can lose the id, so only a whole, uncovered one is read: a
-    // cropped block is a viewport question, not a geometry one.
+    // cropped block is a viewport question, not a geometry one. "Covers" is overlap on both
+    // axes: a rectangle that clears the card vertically is read even when it stands beside
+    // it, or a wide map would skip every box that happens to share the card's rows.
     const card = sized.legend;
+    let read = 0;
     for (const hit of sized.hits) {
       if (hit.x < 0 || hit.y < 0 || hit.x + hit.w > width || hit.y + hit.h > height) continue;
-      if (card && hit.x < card.x + card.width && hit.x + hit.w > card.x && hit.y < card.y + card.height) continue;
+      if (
+        card &&
+        hit.x < card.x + card.width &&
+        hit.x + hit.w > card.x &&
+        hit.y < card.y + card.height &&
+        hit.y + hit.h > card.y
+      ) continue;
+      read++;
       const text = Array.from({ length: hit.h }, (_, row) => (sized.rows[hit.y + row] ?? "").slice(hit.x, hit.x + hit.w))
         .join("\n");
       if (!text.includes(shortId(hit.id))) {
@@ -142,13 +156,19 @@ for (const [width, height] of sizes) {
         unwritten.push(`${label} ${hit.id} is not written in its rectangle`);
       }
     }
+    // A view that reads no whole rectangle asserts nothing about the pixels, so a guard that
+    // grew too eager would turn this check green without looking at a single box.
+    if (read === 0) {
+      problems.unread++;
+      idle.push(`${label} reads no whole rectangle`);
+    }
 
     // A cell outside every rectangle names no ticket: the gaps between blocks, the header
     // and the chrome belong to no block, whatever a click does with them.
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         if (owner.has(`${x},${y}`)) continue;
-        const got = resolve(sized, x, y);
+        const got = ticketAt(sized, x, y);
         if (got !== undefined) {
           problems.outside++;
           stray.push(`${label} ${x},${y} outside every rectangle resolves to ${got}`);
@@ -164,6 +184,7 @@ check(`every rectangle holds the cells of its ticket (${problems.text} bad; ${sa
 check(`every cell of a rectangle resolves to its ticket (${problems.inside} bad; ${say(unresolved)})`, problems.inside === 0);
 check(`two rectangles never share a cell (${problems.overlap} shared; ${say(shared)})`, problems.overlap === 0);
 check(`a cell outside every rectangle names no ticket (${problems.outside} bad; ${say(stray)})`, problems.outside === 0);
+check(`every view reads at least one whole rectangle (${problems.unread} idle; ${say(idle)})`, problems.unread === 0);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

@@ -20,7 +20,16 @@ import { panToPin, pinAt } from "./cursor.ts";
 import { DOUBLE_CLICK_MS, DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
-import { paintMap, sameView, type Painting, type ViewOptions } from "./render.ts";
+import {
+  canReuse,
+  paintMap,
+  ticketAt,
+  viewOptions,
+  type CachedPainting,
+  type Painting,
+  type ResolvedView,
+  type ViewOptions,
+} from "./render.ts";
 import { step, type Direction } from "./nav.ts";
 import { loadGithubMap } from "./source/github.ts";
 import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
@@ -82,7 +91,7 @@ let picked = false;
  * drew: the wheel needs it to find the pointer's cell, and every read of the map's geometry
  * comes from the same painting the eye saw.
  */
-let painted: { painting: Painting; tickets: Ticket[]; x: number; y: number } | undefined;
+let painted: (CachedPainting & { x: number; y: number }) | undefined;
 
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
@@ -145,34 +154,32 @@ function currentId(): string | undefined {
  * and the offsets from the live signals, so a cell means the same thing after a pan or a
  * zoom, whether a click or an arrow key asks.
  */
-function mapOptions(): ViewOptions | undefined {
+function mapOptions(): ResolvedView | undefined {
   const graph = snapshot().graph;
   const size = painted?.painting.options;
   if (!graph || !size) return undefined;
-  return {
+  // Nothing selected is an empty id: the map paints no frame in the accent and the view
+  // reads it as "centre the map", which is exactly what the panel shows.
+  return viewOptions({
     width: size.width,
     height: size.height,
     title: graph.title,
-    // Nothing selected is an empty id: the map paints no frame in the accent and the view
-    // reads it as "centre the map", which is exactly what the panel shows.
     selected: selected() ?? "",
     panX: pan().x,
     panY: pan().y,
     zoom: zoom(),
-  };
+  });
 }
 
 /**
- * The painting for a view: the panel's own last painting when it was built for this very
- * view and this very map, a fresh one otherwise. A refresh swaps the tickets without
- * touching the view, and serving the old picture would name blocks that no longer exist,
- * so the list is part of the match. A missed repaint then costs one layout pass, never a
- * click answered from geometry the reader never saw.
+ * The painting for a view: the panel's own last painting when it still answers for this
+ * view, a fresh one otherwise. `canReuse` holds the whole test, including whether the
+ * tickets are the ones the painting drew, so a refresh costs one layout pass instead of a
+ * picture naming blocks that no longer exist.
  */
 function paintingFor(options: ViewOptions): Painting {
-  const last = painted;
   const list = tickets();
-  if (last && last.tickets === list && sameView(last.painting.options, options)) return last.painting;
+  if (painted && canReuse(painted, list, options)) return painted.painting;
   return paintMap(list, options);
 }
 
@@ -231,25 +238,19 @@ function openSelected() {
 }
 
 /**
- * The ticket under a cell of a painting. Only a cell inside a ticket counts: a click next
- * to a box finds no ticket, and the release clears the selection instead (see
- * `resolveClick`).
- */
-function ticketAt(painting: Painting, x: number, y: number): string | undefined {
-  const pin = pinAt(painting.hits, x, y);
-  return pin?.fx === undefined ? undefined : pin.id;
-}
-
-/**
  * The pan that keeps a block under the pointer when the selection changes: `painting` is
- * the frame on screen, `view` the view being selected, and `pan` the offset the reader had.
- * Each side is one painting, so the distance is read from one layout pass per view.
+ * the frame on screen, `target` the painting of the view being selected, and the pan is the
+ * one that frame was painted with. Each side is one painting, so the distance is read from
+ * one layout pass per view.
  */
-function compensation(painting: Painting, anchor: string | undefined, view: ViewOptions, pan: Pan): Pan | undefined {
+export function compensation(painting: Painting, target: Painting, anchor: string | undefined): Pan | undefined {
   const was = anchor ? painting.hits.find((hit) => hit.id === anchor) : undefined;
-  const now = anchor ? paintingFor(view).hits.find((hit) => hit.id === anchor) : undefined;
+  const now = anchor ? target.hits.find((hit) => hit.id === anchor) : undefined;
   if (!was || !now || (was.x === now.x && was.y === now.y)) return undefined;
-  return { x: pan.x + (was.x - now.x), y: pan.y + (was.y - now.y) };
+  return {
+    x: painting.options.panX + (was.x - now.x),
+    y: painting.options.panY + (was.y - now.y),
+  };
 }
 
 /**
@@ -263,13 +264,13 @@ function applySelection(id: string | undefined) {
   const options = mapOptions();
   const before = selected();
   const showing = options ? paintingFor(options) : undefined;
-  const offset = pan();
   picked = true;
   setSelected(id);
   if (showing) {
     // Any block tells how far the layout moved; the one that was selected is the one the
     // eye is on, so it is the one that has to stay put.
-    const next = compensation(showing, id ?? before, { ...showing.options, selected: id ?? "" }, offset);
+    const target = paintingFor(viewOptions({ ...showing.options, selected: id ?? "" }));
+    const next = compensation(showing, target, id ?? before);
     if (next) setPan(next);
   }
   repaint?.();
@@ -342,25 +343,34 @@ function onWheel(event: {
  * One zoom step at a pointer inside a painting. The ticket under the pointer stays under
  * it: the pin is a fraction of the ticket's box, so it scales with the box, and a pointer
  * that is near no ticket falls back to keeping the pan relative to the spacing.
+ *
+ * `unpanned` is the same map at the new zoom with no pan of its own, which is the frame the
+ * landing point is measured against. Both paintings arrive as values, so a check can make
+ * this call with its own pair instead of reading the panel's state.
  */
-function zoomAt(
+export function zoomAt(
   painting: Painting,
+  unpanned: Painting,
   pointer: { x: number; y: number },
-  steps: number,
-): { zoom: number; pan: Pan } | undefined {
-  const from = painting.options.zoom ?? DEFAULT_ZOOM;
-  const to = stepZoom(from, steps);
-  if (to === from) return undefined;
-
+): { zoom: number; pan: Pan } {
+  const from = painting.options.zoom;
+  const to = unpanned.options.zoom;
   const pin = pinAt(painting.hits, pointer.x, pointer.y);
-  // The pan that lands the pin is measured from the unpanned layout, so the target view
-  // carries no pan of its own and `panToPin` replaces the pan instead of adding to it.
-  const target = pin
-    ? paintingFor({ ...painting.options, zoom: to, panX: 0, panY: 0 }).hits.find((hit) => hit.id === pin.id)
-    : undefined;
-  const offset = { x: painting.options.panX ?? 0, y: painting.options.panY ?? 0 };
+  const target = pin ? unpanned.hits.find((hit) => hit.id === pin.id) : undefined;
+  const offset = { x: painting.options.panX, y: painting.options.panY };
   if (!pin || !target) return { zoom: to, pan: scalePan(offset, to / from) };
   return { zoom: to, pan: panToPin(pin, target, pointer) };
+}
+
+/**
+ * The view one wheel notch lands on: the next zoom step with no pan of its own, because the
+ * pan that lands the pin is measured from the unpanned layout.
+ */
+function zoomView(painting: Painting, steps: number): ViewOptions | undefined {
+  const from = painting.options.zoom;
+  const to = stepZoom(from, steps);
+  if (to === from) return undefined;
+  return viewOptions({ ...painting.options, zoom: to, panX: 0, panY: 0 });
 }
 
 /** A wheel notch or a finger's pan at a screen point: the painting decides, the panel stores. */
@@ -372,8 +382,9 @@ function wheelAt(point: { x: number; y: number }, steps: number) {
     repaint?.();
     return;
   }
-  const next = zoomAt(view.painting, view, steps);
-  if (!next) return;
+  const target = zoomView(view.painting, steps);
+  if (!target) return;
+  const next = zoomAt(view.painting, paintingFor(target), view);
   setZoom(next.zoom);
   setPan(next.pan);
   repaint?.();
@@ -438,7 +449,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
     return { cells };
   }
 
-  const options: ViewOptions = {
+  const options = viewOptions({
     width,
     height,
     title: graph.title,
@@ -446,7 +457,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
     panX: pan().x,
     panY: pan().y,
     zoom: zoom(),
-  };
+  });
   const painting = paintingFor(options);
   const color = palette(theme);
   const cells = Array.from({ length: height }, (_, row) =>
