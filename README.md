@@ -53,7 +53,9 @@ Wires still cross, because a crossing shows two wires meeting in one cell and th
 
 The narrowest box already holds an average name of the map in two lines, and each zoom step adds six
 columns on top of that: the wheel is the only thing that changes a box's width, and a name never
-does.
+does. The gaps are travel and are sized one by one: a gap is as wide as the wires that cross it, so a
+column that unblocks one ticket sits closer to its neighbour than a column that unblocks six, and the
+columns keep their order and their edges.
 
 ## Colour
 

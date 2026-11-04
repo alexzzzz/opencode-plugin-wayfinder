@@ -9,7 +9,8 @@
  * share a cell, and a cell outside every rectangle must name no ticket.
  */
 
-import { canReuse, paintMap, sameView, shortId, ticketAt } from "../src/render.ts";
+import { canReuse, paintMap, sameView, ticketAt } from "../src/render.ts";
+import { shortId } from "../src/layout.ts";
 import type { Ticket, TicketType } from "../src/layout.ts";
 
 const ticket = (id: string, title: string, type: TicketType, blockedBy: string[] = []): Ticket => ({

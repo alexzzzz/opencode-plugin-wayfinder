@@ -282,7 +282,7 @@ const shortRoute: Ticket[] = [
   { id: "c", title: "C", type: "task", status: "open", blockedBy: ["a"] },
   { id: "d", title: "D", type: "task", status: "open", blockedBy: ["a", "b"] },
 ];
-const routed = layoutGraph(shortRoute, { nodeW: 10, nodeH: 5, rowGap: 2, colGap: 10, bordered: true });
+const routed = layoutGraph(shortRoute, { nodeW: 10, nodeH: 5, rowGap: 2, minColGap: 10, bordered: true });
 const jumpEdge = routed.edges.find((edge) => edge.jump)!;
 const jumpOut = jumpEdge.points[0]!;
 const jumpIn = jumpEdge.points[jumpEdge.points.length - 1]!;

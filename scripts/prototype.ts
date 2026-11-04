@@ -4,6 +4,7 @@
  * `bun scripts/prototype.ts`.
  */
 
+import { writeFileSync } from "node:fs";
 import { renderMap } from "../src/render.ts";
 import type { Ticket, TicketType } from "../src/layout.ts";
 
@@ -94,3 +95,10 @@ for (const [label, frame] of frames) {
   console.log(`\n=== ${label} ===`);
   console.log(frame);
 }
+
+// The frames are the record this repo reads changes against, so the script that prints
+// them also writes them: a recorded picture no command regenerates is a picture nobody
+// can trust. The file keeps the CRLF the repository stores it with, so regenerating it
+// shows the drawing that moved and not every line of the file.
+const record = frames.map(([label, frame]) => `\n=== ${label} ===\n${frame}`).join("\n") + "\n";
+writeFileSync(new URL("../notes/frames.txt", import.meta.url), record.replace(/\n/g, "\r\n"), "utf8");

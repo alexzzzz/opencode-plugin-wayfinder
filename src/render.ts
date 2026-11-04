@@ -16,6 +16,8 @@ import {
   GLYPH_LAYOUT,
   frontierOf,
   layoutGraph,
+  measureColumns,
+  shortId,
   type Layout,
   type LayoutEdge,
   type LayoutNode,
@@ -414,11 +416,6 @@ export function mapArea(height: number): number {
   return Math.max(MIN_MAP_ROWS, height - 3);
 }
 
-/** A ticket's id as the map writes it: the tracker prefix is noise on a box border. */
-export function shortId(id: string): string {
-  return id.replace(/^gh:/, "#");
-}
-
 /**
  * The colour an edge takes: the selected ticket's own blockers and dependents burn in
  * the selection's colour, everything else steps back. Bundled lines are ambiguous by
@@ -596,35 +593,19 @@ const BOX_ZOOM = 1;
 
 /**
  * The mark layout at a zoom: the ticket is its mark and its number, and the columns go to
- * the gaps, so no ticket is ever dropped. The gap also has to hold one lane per edge that
- * crosses it, exactly as in a box map, or two wires land in one cell and the junction
- * reads as a single line.
+ * the gaps, so no ticket is ever dropped. Each gap takes one lane per wire that crosses
+ * it, exactly as in a box map, or two wires land in one cell and the junction reads as a
+ * single line.
  */
 function glyphLayout(tickets: Ticket[], zoom: number): Layout {
-  const lanes = lanesOf(layoutGraph(tickets, GLYPH_LAYOUT));
   const label = Math.max(1, ...tickets.map((ticket) => 1 + 1 + shortId(ticket.id).length));
   return layoutGraph(tickets, {
     ...GLYPH_LAYOUT,
     nodeW: label,
     bordered: false,
     rowGap: spaced(GLYPH_LAYOUT.rowGap, zoom, 1),
-    colGap: Math.max(spaced(GLYPH_LAYOUT.colGap, zoom, 4), lanes + 3),
+    minColGap: spaced(GLYPH_LAYOUT.minColGap, zoom, 4),
   });
-}
-
-/**
- * How many wires cross one gap at most: the lanes a single gap has to hold. A wire that
- * skips a column counts in every gap it passes, because it has a lane in each of them.
- */
-function lanesOf(skeleton: Layout): number {
-  const perGap = new Map<number, number>();
-  for (const edge of skeleton.edges) {
-    const from = skeleton.byId.get(edge.from);
-    const to = skeleton.byId.get(edge.to);
-    if (!from || !to) continue;
-    for (let gap = from.layer; gap < to.layer; gap++) perGap.set(gap, (perGap.get(gap) ?? 0) + 1);
-  }
-  return Math.max(0, ...perGap.values());
 }
 
 /**
@@ -633,10 +614,7 @@ function lanesOf(skeleton: Layout): number {
  * wider or taller than the panel is not squeezed to fit: it pans, and the header points
  * at the sides where it runs past the panel.
  */
-function boxLayout(tickets: Ticket[], zoom: number, width: number, height: number): Layout {
-  const skeleton = layoutGraph(tickets, GLYPH_LAYOUT);
-  const columns = Math.max(1, skeleton.layers.length);
-
+function boxLayout(tickets: Ticket[], zoom: number, height: number): Layout {
   // The narrowest box worth drawing has three floors: the top border of the widest box,
   // two lines of an average name, and a readable minimum. A map whose boxes hold a
   // typical name in three lines is a map of columns of text, not of tickets. Each zoom
@@ -646,22 +624,6 @@ function boxLayout(tickets: Ticket[], zoom: number, width: number, height: numbe
   const mean = tickets.length ? Math.round(tickets.reduce((sum, ticket) => sum + ticket.title.length, 0) / tickets.length) : 0;
   const base = Math.max(16, border + 4, Math.ceil(mean / 2) + 4);
   const nodeW = base + Math.round(Math.max(0, zoom - 1) * 6);
-
-  // A gap is pure travel: every column of it is distance an edge has to cross, so the
-  // gaps stay narrow and the spare width goes into the lanes instead. A gap also has
-  // to hold one lane per edge that crosses it, or two wires share a cell and the
-  // junction reads as one line where there are two.
-  const lanes = lanesOf(skeleton);
-
-  // Every box writes the tickets it unblocks on its own exit (`#397▸`), and a dependency
-  // that skips a column is written at its entry, so the gap has to hold both the leading
-  // reference and one lane per edge that crosses it.
-  const lead = Math.max(0, ...tickets.map((ticket) => shortId(ticket.id).length)) + 1;
-
-  const baseGap = Math.max(4, lead + lanes + 3, Math.round(3 * zoom));
-  const budget = Math.max(nodeW, width - 2);
-  const spareX = budget - (columns * nodeW + (columns - 1) * baseGap);
-  const colGap = baseGap + (columns > 1 ? Math.max(0, Math.min(6, Math.floor(spareX / (columns - 1)))) : 0);
 
   // A box needs a row per edge that meets it, so two blockers never share one arrow.
   const known = new Set(tickets.map((ticket) => ticket.id));
@@ -689,25 +651,24 @@ function boxLayout(tickets: Ticket[], zoom: number, width: number, height: numbe
 
   // Rows: the stack of boxes in the tallest column sets the height, and the gaps take
   // up a little of what the panel has left, so a short graph is not crammed against
-  // the header.
-  const stacks = skeleton.layers.map((layer) => ({
-    stack: layer.reduce((sum, node) => sum + heightOf(node.id), 0),
+  // the header. Columns are counted here, not by building a layout and reading it back.
+  const stacks = measureColumns(tickets).layers.map((layer) => ({
+    stack: layer.reduce((sum, id) => sum + heightOf(id), 0),
     count: layer.length,
   }));
   const natural = (gap: number) =>
     Math.max(0, ...stacks.map(({ stack, count }) => stack + gap * Math.max(0, count - 1)));
-  const room = Math.max(0, height);
   let rowGap = 1;
-  while (rowGap < 3 && natural(rowGap + 1) <= room) rowGap++;
+  while (rowGap < 3 && natural(rowGap + 1) <= Math.max(0, height)) rowGap++;
 
-  return layoutGraph(tickets, { nodeW, nodeH: 3, rowGap, colGap, heightOf, lead });
+  return layoutGraph(tickets, { nodeW, nodeH: 3, rowGap, heightOf, minColGap: Math.max(4, Math.round(3 * zoom)) });
 }
 
 function scene(tickets: Ticket[], options: ViewOptions) {
   const zoom = options.zoom ?? DEFAULT_ZOOM;
   const boxed = zoom >= BOX_ZOOM;
   const area = mapArea(options.height);
-  const layout = boxed ? boxLayout(tickets, zoom, options.width, area) : glyphLayout(tickets, zoom);
+  const layout = boxed ? boxLayout(tickets, zoom, area) : glyphLayout(tickets, zoom);
   // The map is placed inside its own rows; the panel's last rows belong to the legend.
   const { dx, dy } = viewOffsets(layout, options.selected, { ...options, height: area + 3 }, 2);
   return { zoom, boxed, layout, dx, dy, area };

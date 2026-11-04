@@ -61,8 +61,8 @@ reads `#5▸` on the row the wire enters. Following a wire through a column of c
 reading the number off either end is not. A dependency that skips a column is a wire too: it turns at
 a row the column leaves empty and no run of another wire uses, runs along it past the boxes it has
 nothing to do with, and turns back into the ticket it blocks. The row is the nearest such row to the
-middle of the two ports, so the wire takes the shortest route the map leaves open. The gap between
-columns reserves the cells the exit reference needs, so a number never sits on a lane.
+middle of the two ports, so the wire takes the shortest route the map leaves open. Each gap between
+columns reserves the cells its own exit references need, so a number never sits on a lane.
 
 **One map, detail by zoom.**
 
@@ -83,11 +83,11 @@ columns reserves the cells the exit reference needs, so a number never sits on a
   still saying how it ended.
 - Below 1x a ticket is one mark and its number (`✓ #4`), and the arrows stay drawn: a reader who
   zooms out to see the whole graph still has to see who blocks whom, and be able to say which ticket
-  is which without zooming back in. The gaps widen to hold one lane per edge, so two wires do not
-  share a cell; a dense map still pays for this in crossings — 40 tickets and 55 edges is more than a
-  grid of labels can carry — so the box map is the one meant for reading and this one for finding
-  your way around. The wheel moves between the levels, so one mode answers both "what can I take
-  now" and "what is this".
+  is which without zooming back in. Each gap widens to hold one lane per edge that crosses it, so two
+  wires do not share a cell; a dense map still pays for this in crossings — 40 tickets and 55 edges is
+  more than a grid of labels can carry — so the box map is the one meant for reading and this one for
+  finding your way around. The wheel moves between the levels, so one mode answers both "what can I
+  take now" and "what is this".
 
 ## What the frames show
 
@@ -125,7 +125,10 @@ skip the map, which is never ready, claimed, blocked or done.
   first two, and each zoom step adds six columns. A name longer than the width makes its own box
   taller, a row per line, and no name is ever cut.
 - The gap between columns is travel, not style: it stays as narrow as its lanes and the exit
-  reference allow, holding one lane per edge that crosses it and the `#id▸` the source writes.
+  reference allow, holding one lane per edge that crosses it and the `#id▸` the source writes. Each
+  gap is sized on its own, so a column that unblocks one ticket sits closer to its neighbour than
+  one that unblocks six: the columns keep their order and their edges, and only the distance
+  between them differs.
 - A map wider or taller than the panel is not squeezed to fit: it pans, and the header
   marks the sides where the rest of it continues (`▲▼◄►` beside the zoom factor).
 - Rows are dealt the same way: the stack of boxes in the tallest column sets the height, the gaps

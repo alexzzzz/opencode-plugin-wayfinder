@@ -78,7 +78,12 @@ export interface LayoutOptions {
   nodeW: number;
   nodeH: number;
   rowGap: number;
-  colGap: number;
+  /**
+   * The narrowest a gap may be, in cells: the travel a column wants before the next one.
+   * A gap is never narrower than this and is otherwise as wide as its own wires need, so
+   * two gaps of one map may differ.
+   */
+  minColGap: number;
   /** Rows one box needs, when it differs from `nodeH`; the rows below it move down. */
   heightOf?: (id: string) => number;
   /**
@@ -87,11 +92,6 @@ export interface LayoutOptions {
    * Defaults to `nodeW > 1`.
    */
   bordered?: boolean;
-  /**
-   * Columns reserved right after a bordered box's exit for the outgoing reference it
-   * writes there (`#397▸`), before the lanes start. Zero leaves the gap to the wires.
-   */
-  lead?: number;
 }
 
 export interface Layout {
@@ -105,7 +105,12 @@ export interface Layout {
 }
 
 /** One cell per ticket: what the map looks like when it is zoomed out. */
-export const GLYPH_LAYOUT: LayoutOptions = { nodeW: 1, nodeH: 1, rowGap: 1, colGap: 10 };
+export const GLYPH_LAYOUT: LayoutOptions = { nodeW: 1, nodeH: 1, rowGap: 1, minColGap: 10 };
+
+/** A ticket's id as the map writes it: the tracker prefix is noise on a box border. */
+export function shortId(id: string): string {
+  return id.replace(/^gh:/, "#");
+}
 
 /**
  * Layering, tolerant of cycles and of blockers that are not in the set.
@@ -226,9 +231,29 @@ function orderLayers(tickets: Map<string, Ticket>, layerOf: Map<string, number>,
   return layers;
 }
 
-export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
+/** The columns of a map, before any node is placed in one. */
+interface Columns {
+  /** The map cards, drawn in the row above the columns. */
+  banner: Ticket[];
+  work: Ticket[];
+  workById: Map<string, Ticket>;
+  layerOf: Map<string, number>;
+  /** The ticket ids of each column, left to right. */
+  layers: string[][];
+  /** How many wires cross each gap between column `gap` and the next. */
+  crossingCount: Map<number, number>;
+  /** How wide the exit reference leaving through column `gap` is, in cells. */
+  exitLead: Map<number, number>;
+  warnings: string[];
+}
+
+/**
+ * Layering and ordering, and the wires each gap will have to hold. Everything here follows
+ * from the dependencies alone, so a caller can size a gap or a row before any node has a
+ * position — which is what lets the box layout stop building a throwaway layout for it.
+ */
+function columnsOf(tickets: Ticket[]): Columns {
   const warnings: string[] = [];
-  const byIdTickets = new Map(tickets.map((ticket) => [ticket.id, ticket]));
   for (const ticket of tickets) {
     for (const warning of ticket.warnings ?? []) warnings.push(`${ticket.id}: ${warning}`);
   }
@@ -244,17 +269,70 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const layerCount = Math.max(0, ...layerOf.values());
   const layers = orderLayers(workById, layerOf, layerCount);
 
+  // How many wires cross each gap, and how wide the reference leaving through it is. Both
+  // follow from the columns alone, and the counts are the ones the router will route: a
+  // gap holds its own lanes, not the busiest gap's. That is what lets a quiet column sit
+  // closer to its neighbour than a column with a fan, without touching a single wire.
+  const crossingCount = new Map<number, number>();
+  const exitLead = new Map<number, number>();
+  for (const ticket of work) {
+    const to = layerOf.get(ticket.id)!;
+    for (const blockerId of upstreamOf(ticket)) {
+      const from = layerOf.get(blockerId);
+      if (from === undefined || from >= to) continue;
+      for (let gap = from; gap < to; gap++) crossingCount.set(gap, (crossingCount.get(gap) ?? 0) + 1);
+      // The box that unblocks writes the target's id on its exit (`#397▸`), so the first
+      // gap of every wire holds one reference, as wide as the id it names.
+      exitLead.set(from, Math.max(exitLead.get(from) ?? 0, shortId(ticket.id).length + 1));
+    }
+  }
+
+  return { banner, work, workById, layerOf, layers, crossingCount, exitLead, warnings };
+}
+
+/**
+ * The columns of a map, for a caller that has to size something before anything is drawn:
+ * the rows a box map spends on its tallest column, and the warnings it shows.
+ */
+export function measureColumns(tickets: Ticket[]): { layers: string[][]; warnings: string[] } {
+  const columns = columnsOf(tickets);
+  return { layers: columns.layers, warnings: columns.warnings };
+}
+
+export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
+  const { banner, work, workById, layerOf, layers, crossingCount, exitLead, warnings } = columnsOf(tickets);
+
   const nodes: LayoutNode[] = [];
-  let x = 0;
   // A box opens its border to a connector, so the edge lands on the frame cell and
   // the junction reads ├ or ┤; a mark or a label has no border, so the line stops in the
   // free cell beside it and the arrowhead goes in that cell.
   const bordered = options.bordered ?? options.nodeW > 1;
   const inset = bordered ? 0 : 1;
   const heightOf = (id: string) => Math.max(1, Math.round(options.heightOf?.(id) ?? options.nodeH));
-  const layerX = (layer: number) => layer * (options.nodeW + options.colGap);
 
-  // The banner sits in the first row, and the columns start under it.
+  const leadOf = (gap: number) => (bordered ? (exitLead.get(gap) ?? 0) : 0);
+
+  // A bordered gap holds one lane per wire, the exit reference, and a column or two the
+  // router bends a wire through; a map of marks needs the lanes and a cell past them.
+  const minColGap = Math.max(1, Math.round(options.minColGap));
+  const gapOf = (gap: number) => {
+    const room = leadOf(gap) + (crossingCount.get(gap) ?? 0);
+    return Math.max(minColGap, room + (bordered ? 3 : 2));
+  };
+
+  // Where each column starts. The gaps are not equal, so the columns are placed by the
+  // running sum of the widths rather than by a stride.
+  const left: number[] = [];
+  let after = 0;
+  for (let layer = 0; layer < layers.length; layer++) {
+    left.push(after);
+    after += options.nodeW + gapOf(layer);
+  }
+  const layerX = (layer: number) => left[layer] ?? after;
+
+  // The banner sits in the first row, and the columns start under it. A banner card is
+  // as wide as a node and keeps the first gap's travel between two of them.
+  const bannerStride = options.nodeW + gapOf(0);
   let layerTop = 0;
   banner.forEach((ticket, order) => {
     const h = heightOf(ticket.id);
@@ -263,18 +341,19 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       id: ticket.id,
       layer: -1,
       order,
-      x: order * (options.nodeW + options.colGap),
+      x: order * bannerStride,
       y: 0,
       w: options.nodeW,
       h,
-      inPort: { x: order * (options.nodeW + options.colGap) - inset, y: middle },
-      outPort: { x: order * (options.nodeW + options.colGap) + options.nodeW - 1 + inset, y: middle },
+      inPort: { x: order * bannerStride - inset, y: middle },
+      outPort: { x: order * bannerStride + options.nodeW - 1 + inset, y: middle },
     });
     layerTop = Math.max(layerTop, h + options.rowGap);
   });
 
   for (let depth = 0; depth < layers.length; depth++) {
     let cursor = layerTop;
+    const x = layerX(depth);
     layers[depth].forEach((id, order) => {
       const h = heightOf(id);
       const middle = cursor + Math.floor(h / 2);
@@ -291,7 +370,6 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       });
       cursor += h + options.rowGap;
     });
-    x += options.nodeW + options.colGap;
   }
 
   const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -467,7 +545,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   // so no lane may sit there, and the last cell before the next box is its border, so a
   // bend stops short of it.
   const gapStart = (gap: number) => layerX(gap) + options.nodeW;
-  const laneX = (gap: number, index: number) => gapStart(gap) + 1 + (options.lead ?? 0) + index;
+  const laneX = (gap: number, index: number) => gapStart(gap) + 1 + leadOf(gap) + index;
   const bendX = (gap: number, index: number) => Math.min(laneX(gap, lanesIn.get(gap) ?? 0) + index, layerX(gap + 1) - 1);
 
   // Rows a wire may run along: any row the map has, nearest the two ports first, and the
