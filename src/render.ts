@@ -501,6 +501,22 @@ function zoomLabel(zoom: number): string {
 }
 
 /**
+ * Whether two views paint the same frame: equality over every option the paint reads.
+ * This is the panel's staleness test for the painting it keeps, and the whole of it.
+ */
+export function sameView(one: ViewOptions, other: ViewOptions): boolean {
+  return (
+    one.width === other.width &&
+    one.height === other.height &&
+    one.title === other.title &&
+    one.selected === other.selected &&
+    (one.panX ?? 0) === (other.panX ?? 0) &&
+    (one.panY ?? 0) === (other.panY ?? 0) &&
+    (one.zoom ?? 1) === (other.zoom ?? 1)
+  );
+}
+
+/**
  * Which sides of the map run past the panel. A map larger than the window is not
  * squeezed to fit — it pans — so the header has to say that the rest is there. The
  * markers sit with the zoom label, where they can never cover a ticket.
@@ -679,23 +695,6 @@ function scene(tickets: Ticket[], options: ViewOptions) {
   return { zoom, boxed, layout, dx, dy, area };
 }
 
-/** Screen rectangles of the tickets, for zooming at the pointer. */
-export function mapHits(tickets: Ticket[], options: ViewOptions): Target[] {
-  const map = scene(tickets, options);
-  return map.layout.nodes.map((node) => ({
-    id: node.id,
-    x: node.x + map.dx,
-    y: node.y + map.dy,
-    w: node.w,
-    h: node.h,
-  }));
-}
-
-/** The layout a panel draws, in map cells, for a check that has to read the wires. */
-export function mapLayout(tickets: Ticket[], options: ViewOptions): Layout {
-  return scene(tickets, options).layout;
-}
-
 /**
  * The colour a ticket's frame takes. Only the states that ask for something are loud:
  * ready, claimed and blocked. A closed ticket keeps a quiet frame whatever its
@@ -768,13 +767,29 @@ function drawBox(frame: Frame, entry: Ticket, node: LayoutNode, frontier: Set<st
   }
 }
 
-/** The frame, its text and what every cell means. */
+/**
+ * The frame, its text, and the geometry it was drawn from.
+ *
+ * The painting is the scene: a caller that wants the picture, the rectangles a pointer
+ * resolves against, or the layout the wires were routed in reads one call, so pixels and
+ * geometry cannot come from two different layout passes.
+ */
 export interface Painting {
   rows: string[];
   roles: Role[][];
   /** Cells the legend card covers: the map is not visible there, so a check that reads
    *  the map has to skip this rectangle. */
   legend?: Rect & { entries: LegendEntry[] };
+  /** One panel rectangle per ticket, in panel coordinates. */
+  hits: Target[];
+  /** The map in layout coordinates: the boxes, the wires, and any warning. */
+  layout: Layout;
+  /** Cell offset from layout coordinates to panel coordinates: a caller working in the
+   *  layout's cells adds this deliberately. */
+  dx: number;
+  dy: number;
+  /** The view this painting was built for; equality over it is the whole staleness test. */
+  options: ViewOptions;
 }
 
 export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
@@ -782,6 +797,13 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   const map = scene(tickets, options);
   const frontier = frontierOf(tickets);
   const byId = new Map(tickets.map((t) => [t.id, t]));
+  const hits: Target[] = map.layout.nodes.map((node) => ({
+    id: node.id,
+    x: node.x + map.dx,
+    y: node.y + map.dy,
+    w: node.w,
+    h: node.h,
+  }));
 
   // The map owns the rows above the legend card; nothing the map draws may reach into
   // them, so a ticket that runs past the area is cut by the panel edge like a wide map
@@ -827,7 +849,16 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
     const room = legend.entries.length ? options.width - legend.width - 3 : options.width - 2;
     frame.text(1, options.height - 2, clip(`! ${map.layout.warnings[0]}`, room), room, "warning");
   }
-  return { rows: frame.rows(), roles: frame.roles, legend: card };
+  return {
+    rows: frame.rows(),
+    roles: frame.roles,
+    legend: card,
+    hits,
+    layout: map.layout,
+    dx: map.dx,
+    dy: map.dy,
+    options,
+  };
 }
 
 export function renderMap(tickets: Ticket[], options: ViewOptions): string {

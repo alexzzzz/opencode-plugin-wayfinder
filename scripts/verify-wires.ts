@@ -9,7 +9,7 @@
  * feeds a wide fan and a fan that collects into one ticket.
  */
 
-import { mapLayout } from "../src/render.ts";
+import { paintMap } from "../src/render.ts";
 import type { Layout, Ticket, TicketType } from "../src/layout.ts";
 
 const ticket = (id: string, title: string, type: TicketType, blockedBy: string[] = []): Ticket => ({
@@ -72,7 +72,7 @@ const bends = (points: Layout["edges"][number]["points"]) =>
 for (const [width, height] of sizes) {
   for (const zoom of zooms) {
     const options = { width, height, title: "wire check", selected: "gh:103", zoom };
-    const layout = mapLayout(graph, options);
+    const layout = paintMap(graph, options).layout;
     const owners = new Map<string, string[]>();
     const broken: string[] = [];
     const unjoined: string[] = [];
@@ -102,7 +102,7 @@ for (const [width, height] of sizes) {
 
 // A hub that leads to nine tickets opens nine rows on its border: one shared row would read
 // as one arrow no matter how many dependencies leave the box.
-const fan = mapLayout(graph, { width: 200, height: 60, title: "fan check", selected: "gh:103", zoom: 2 });
+const fan = paintMap(graph, { width: 200, height: 60, title: "fan check", selected: "gh:103", zoom: 2 }).layout;
 const fanExits = fan.edges.filter((edge) => edge.from === "gh:103").map((edge) => edge.points[0]!.y);
 check(`a fan leaves on a row of its own (${new Set(fanExits).size} of ${fanExits.length})`, new Set(fanExits).size === fanExits.length && fanExits.length === 9);
 
