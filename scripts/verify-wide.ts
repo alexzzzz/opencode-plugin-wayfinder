@@ -248,6 +248,58 @@ check(
     checkedBoxes >= generous.hits.length,
 );
 
+// The average-name box width counts display columns: a wide title as long as an ASCII
+// title of the same display width gets the same box, and an average wide name still fits
+// in two body lines instead of forcing the box taller.
+const wideAverage = "地".repeat(30);
+const wideAverageWidth = displayWidth(wideAverage);
+const widthOptions = { width: 120, height: 20, title: "width check", selected: "t1", zoom: 1 };
+const wideBox = paintMap(
+  [{ id: "t1", title: wideAverage, type: "task", status: "open", blockedBy: [] }],
+  widthOptions,
+).hits[0]!;
+const asciiBox = paintMap(
+  [{ id: "t1", title: "a".repeat(wideAverageWidth), type: "task", status: "open", blockedBy: [] }],
+  widthOptions,
+).hits[0]!;
+check(
+  `a wide average name sizes its box by display columns (${wideBox.w} wide vs ${asciiBox.w} ASCII, ${wideBox.h} rows)`,
+  wideAverageWidth === 60 && wideBox.w === asciiBox.w && wideBox.h <= 4 && asciiBox.h <= 4,
+);
+
+// A run of CJK characters wraps by display width and grows its box taller instead of
+// spilling past its border or into its neighbour.
+const cjkRun = "日本語のタイトルです";
+const cjkWrapped = paintMap(
+  [{ id: "t1", title: cjkRun, type: "task", status: "open", blockedBy: [] }],
+  { width: 60, height: 20, title: "cjk wrap", selected: "t1", zoom: 1 },
+);
+const cjkBox = cjkWrapped.hits[0]!;
+const cjkBodyLines = Array.from({ length: cjkBox.h - 2 }, (_, index) =>
+  (cjkWrapped.cells[cjkBox.y + 1 + index] ?? []).slice(cjkBox.x + 1, cjkBox.x + cjkBox.w - 1).join("").trim(),
+).filter(Boolean);
+check(
+  `a run of CJK characters wraps whole inside a taller box (${cjkBox.h} rows: ${cjkBodyLines.join(" | ")})`,
+  cjkBox.h > 3 &&
+    cjkBodyLines.length > 1 &&
+    cjkBodyLines.every((line) => displayWidth(line) <= cjkBox.w - 4) &&
+    strip(cjkBodyLines.join("")) === strip(cjkRun) &&
+    /[└╚]/.test(cjkWrapped.cells[cjkBox.y + cjkBox.h - 1]?.[cjkBox.x] ?? ""),
+);
+
+// Painted text never carries a replacement character or a lone surrogate.
+const loneSurrogates: string[] = [];
+for (const view of views) {
+  const painted = paintMap(graph, view);
+  for (let y = 0; y < painted.rows.length; y++) {
+    const row = painted.rows[y] ?? "";
+    if (row.includes("\uFFFD") || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(row)) {
+      loneSurrogates.push(`${view.width}x${view.height}@${view.zoom} row ${y}`);
+    }
+  }
+}
+check(`no painted row holds a lone surrogate or replacement character (${loneSurrogates.slice(0, 3).join("; ") || "clean"})`, loneSurrogates.length === 0);
+
 const narrow = paintMap(graph, views[2]);
 check(
   `a long wide header title is clipped with an ellipsis inside the panel (got "${narrow.rows[0]?.trim()}")`,
