@@ -333,6 +333,7 @@ interface HostCell {
 
 class FakeHost {
   readonly cells: HostCell[][];
+  readonly drawn: string[] = [];
 
   constructor(
     readonly width: number,
@@ -344,6 +345,7 @@ class FakeHost {
   }
 
   drawText(text: string, x: number, y: number, fg: string, bg: string) {
+    this.drawn.push(text);
     const row = this.cells[y];
     if (!row || x < 0 || x >= this.width) return;
     const span = displayWidth(text);
@@ -416,6 +418,75 @@ check(`the panel paint seam keeps every host row within the panel width (${hostR
 check(`the panel paint seam never emits a continuation cell (${hostContinuationProblems.slice(0, 3).join("; ") || "clean"})`, hostContinuationProblems.length === 0);
 check(`the panel paint seam emits multi-codepoint clusters whole (${hostClusterProblems.slice(0, 3).join("; ") || "whole"})`, hostClusterProblems.length === 0);
 check(`the panel paint seam preserves each cell's colours and role (${hostColorProblems.slice(0, 3).join("; ") || "preserved"})`, hostColorProblems.length === 0);
+
+// Issue text carrying terminal control characters is cleaned at the frame boundary:
+// no painted cell, row or host paint call carries C0/DEL/C1 or bidi controls, the frame,
+// box borders, widths and line layout match the same map with the characters stripped
+// beforehand, and ordinary wide, joined, variation-selector and combining clusters stay
+// whole beside them.
+const FORBIDDEN_CONTROL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
+const FORBIDDEN_CONTROL_ALL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
+const stripControls = (value: string) => value.replace(FORBIDDEN_CONTROL_ALL, "");
+const dirtyMapTitle = `地图 \x1b[31mMap\x07\n\t\u202Eover\u2066ride\u2069 🚀`;
+const dirtyTitle = `\x1b[2J中文字符 🚀\x07\n\t\u202E ${FAMILY} cafe${COMBINING} ⚠️\u007F\u0085`;
+const dirtyAssignee = `al\x1b[0mex\x07\n\t\u202Ezz`;
+const dirtyMap: Ticket[] = [
+  { id: "gh:100", title: dirtyMapTitle, type: "map", status: "open", blockedBy: [] },
+  { id: "gh:901", title: dirtyTitle, type: "task", status: "open", assignee: dirtyAssignee, blockedBy: [] },
+  { id: "gh:902", title: "Plain follow-up", type: "task", status: "open", blockedBy: ["gh:901"] },
+];
+const cleanMap: Ticket[] = dirtyMap.map((ticket) => ({
+  ...ticket,
+  title: stripControls(ticket.title),
+  ...(ticket.assignee !== undefined ? { assignee: stripControls(ticket.assignee) } : {}),
+}));
+const dirtyView = { width: 160, height: 40, title: dirtyMapTitle, selected: "gh:901", zoom: 1 };
+const cleanView = { ...dirtyView, title: stripControls(dirtyMapTitle) };
+const dirtyPainting = paintMap(dirtyMap, dirtyView);
+const cleanPainting = paintMap(cleanMap, cleanView);
+const dirtyCellHits: string[] = [];
+for (let y = 0; y < dirtyPainting.cells.length; y++) {
+  for (let x = 0; x < dirtyPainting.cells[y]!.length; x++) {
+    const cell = dirtyPainting.cells[y]![x]!;
+    if (FORBIDDEN_CONTROL.test(cell)) dirtyCellHits.push(`${x},${y} "${cell}"`);
+  }
+}
+const dirtyRowHits = dirtyPainting.rows.flatMap((row, y) => (FORBIDDEN_CONTROL.test(row) ? [`${y}`] : []));
+const dirtyHost = new FakeHost(dirtyView.width, dirtyView.height);
+const dirtyHostCells = dirtyPainting.cells.map((row, y) =>
+  row.map((ch, x) => {
+    const role = dirtyPainting.roles[y]![x]!;
+    return { ch, fg: role, bg: `bg:${role}` };
+  }),
+);
+paintCells(dirtyHostCells, dirtyHost, 0, 0);
+const dirtyHostHits = dirtyHost.drawn.filter((text) => FORBIDDEN_CONTROL.test(text));
+const dirtyRendered = dirtyPainting.rows.join("\n");
+check(
+  `control characters never reach painted cells, rows or host paint calls (cells ${dirtyCellHits.slice(0, 3).join("; ") || "clean"}, rows ${dirtyRowHits.join(",") || "clean"}, host ${dirtyHostHits.slice(0, 3).join("; ") || "clean"})`,
+  dirtyCellHits.length === 0 &&
+    dirtyRowHits.length === 0 &&
+    dirtyHostHits.length === 0 &&
+    dirtyPainting.rows.every((row) => !FORBIDDEN_CONTROL.test(row)) &&
+    dirtyHost.rows().every((row) => !FORBIDDEN_CONTROL.test(row)),
+);
+check(
+  "the box frame, borders, widths and line layout stay intact with control characters in issue text",
+  JSON.stringify(dirtyPainting.rows) === JSON.stringify(cleanPainting.rows) &&
+    JSON.stringify(dirtyPainting.cells) === JSON.stringify(cleanPainting.cells) &&
+    JSON.stringify(dirtyPainting.hits) === JSON.stringify(cleanPainting.hits),
+);
+check(
+  `ordinary Unicode beside the cleaned text renders whole (got "${dirtyRendered.split("\n").slice(0, 6).join(" / ")}")`,
+  dirtyRendered.includes("中文字符") &&
+    dirtyRendered.includes("🚀") &&
+    dirtyRendered.includes(FAMILY) &&
+    dirtyRendered.includes(`cafe${COMBINING}`) &&
+    dirtyRendered.includes("⚠️") &&
+    dirtyRendered.includes("@al[0mexzz") &&
+    dirtyHost.rows().join("\n").includes(FAMILY) &&
+    dirtyHost.rows().join("\n").includes(`cafe${COMBINING}`),
+);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);
