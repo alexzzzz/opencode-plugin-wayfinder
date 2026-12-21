@@ -19,16 +19,29 @@ function parseVersion(version) {
 }
 
 /**
- * @param {string} version
  * @param {string} kind
+ */
+function assertBumpKind(kind) {
+  if (!BUMP_KINDS.includes(kind)) {
+    throw new Error(`unknown bump kind "${String(kind)}"; expected patch, minor or major`);
+  }
+}
+
+const BUMPS = Object.freeze({
+  major: ([major]) => `${major + 1}.0.0`,
+  minor: ([major, minor]) => `${major}.${minor + 1}.0`,
+  patch: ([major, minor, patch]) => `${major}.${minor}.${patch + 1}`,
+});
+
+/**
+ * Bumps a validated version by a validated kind.
+ *
+ * @param {string} version
+ * @param {"patch" | "minor" | "major"} kind
  * @returns {string}
  */
 function bumpVersion(version, kind) {
-  const [major, minor, patch] = parseVersion(version);
-  if (kind === "major") return `${major + 1}.0.0`;
-  if (kind === "minor") return `${major}.${minor + 1}.0`;
-  if (kind === "patch") return `${major}.${minor}.${patch + 1}`;
-  throw new Error(`unknown bump kind "${String(kind)}"; expected patch, minor or major`);
+  return BUMPS[kind](parseVersion(version));
 }
 
 /**
@@ -53,9 +66,7 @@ function toVersionSet(publishedVersions) {
  * @returns {string}
  */
 export function selectVersion(currentVersion, bumpKind, publishedVersions) {
-  if (!BUMP_KINDS.includes(bumpKind)) {
-    throw new Error(`unknown bump kind "${String(bumpKind)}"; expected patch, minor or major`);
-  }
+  assertBumpKind(bumpKind);
   parseVersion(currentVersion);
   const published = toVersionSet(publishedVersions);
   let candidate = currentVersion;

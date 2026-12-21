@@ -30,9 +30,11 @@ import {
   type ViewOptions,
 } from "./render.ts";
 import { step, type Direction } from "./nav.ts";
+import { paintCells } from "./paint.ts";
 import { loadGithubMap } from "./source/github.ts";
 import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
 import { compensation, zoomAt } from "./view.ts";
+import { clusterWidth, graphemes } from "./width.ts";
 
 const NAME = "wayfinder";
 const ID = "wayfinder.tui";
@@ -404,8 +406,14 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
   if (!graph) {
     const cells = blank();
     const line = snapshot().error ? `map error: ${snapshot().error}` : "loading the map…";
-    for (let column = 0; column < Math.min(width, line.length); column++) {
-      cells[1]![column] = { ch: line[column]!, fg: theme.text.muted, bg: theme.background.base };
+    let column = 0;
+    for (const cluster of graphemes(line)) {
+      const span = clusterWidth(cluster);
+      if (span === 0) continue;
+      if (column + span > width) break;
+      cells[1]![column] = { ch: cluster, fg: theme.text.muted, bg: theme.background.base };
+      if (span === 2) cells[1]![column + 1] = { ch: "", fg: theme.text.muted, bg: theme.background.base };
+      column += span;
     }
     return { cells };
   }
@@ -500,15 +508,12 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
         // later click, key and notch reads this one instead of laying the map out again.
         const list = snapshot().graph?.tickets;
         if (painting && list) painted = { painting, tickets: list, x: this.screenX, y: this.screenY };
-        for (let row = 0; row < cells.length; row++) {
-          for (let column = 0; column < cells[row]!.length; column++) {
-            const cell = cells[row]![column]!;
-            // An empty cell is the continuation reserved by the wide glyph just before
-            // it; the host buffer owns that cell once the wide glyph is written.
-            if (cell.ch === "") continue;
-            buffer.setCell(this.screenX + column, this.screenY + row, cell.ch, cell.fg, cell.bg);
-          }
-        }
+        paintCells(
+          cells,
+          { drawText: (text, x, y, fg, bg) => buffer.drawText(text, x, y, fg, bg) },
+          this.screenX,
+          this.screenY,
+        );
       }}
     >
       <For each={Array.from({ length: props.height }, () => " ")}>

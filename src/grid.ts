@@ -183,14 +183,6 @@ export class Frame {
     }
   }
 
-  hLine(x1: number, x2: number, y: number, role: Role = "chrome") {
-    this.hRun(x1, x2, y, role);
-  }
-
-  vLine(y1: number, y2: number, x: number, role: Role = "chrome") {
-    this.vRun(y1, y2, x, role);
-  }
-
   /**
    * Writes clusters left to right within [x, end), never splitting a wide cluster and
    * clipping it at the column edge. Returns the column after the last cluster and
