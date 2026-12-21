@@ -138,6 +138,11 @@ export interface Layout {
 /** One cell per ticket: what the map looks like when it is zoomed out. */
 export const GLYPH_LAYOUT: LayoutOptions = { nodeW: 1, nodeH: 1, rowGap: 1, minColGap: 10 };
 
+/** Rows a jump wire may grow under the map before its gap widens instead. */
+const MAX_GROWN_ROWS = 32;
+/** Rounds a gap may widen to resolve a conflict before the layout gives up. */
+const MAX_GAP_ROUNDS = 12;
+
 /** A ticket's id as the map writes it: the tracker prefix is noise on a box border. */
 export function shortId(id: string): string {
   return id.replace(/^gh:/, "#");
@@ -336,6 +341,25 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const columns = columnsOf(tickets);
   const { banner, workById, layers, crossingCount, exitLead } = columns;
   const baseWarnings = columns.warnings;
+  const bordered = options.bordered ?? options.nodeW > 1;
+  const inset = bordered ? 0 : 1;
+
+  // A borderless node is one row of text with one port cell per side, so it grows rows to
+  // hold one port per edge, exactly like a box grows for its ports. The label stays on the
+  // first row; the rows below only make room for the ports beside it.
+  const portRows = new Map<string, number>();
+  if (!bordered) {
+    const counts = new Map<string, { in: number; out: number }>();
+    for (const id of workById.keys()) counts.set(id, { in: 0, out: 0 });
+    for (const ticket of workById.values()) {
+      for (const blockerId of upstreamOf(ticket)) {
+        if (blockerId === ticket.id || !workById.has(blockerId)) continue;
+        counts.get(ticket.id)!.in++;
+        counts.get(blockerId)!.out++;
+      }
+    }
+    for (const [id, count] of counts) portRows.set(id, Math.max(1, count.in, count.out));
+  }
 
   const attempt = (extra: number[]): { layout: Layout; failed: number[] } => {
     const warnings = [...baseWarnings];
@@ -343,22 +367,22 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     // A box opens its border to a connector, so the edge lands on the frame cell and
     // the junction reads ├ or ┤; a mark or a label has no border, so the line stops in the
     // free cell beside it and the arrowhead goes in that cell.
-    const bordered = options.bordered ?? options.nodeW > 1;
-    const inset = bordered ? 0 : 1;
-    const heightOf = (id: string) => Math.max(1, Math.round(options.heightOf?.(id) ?? options.nodeH));
+    const heightOf = (id: string) => {
+      const base = Math.max(1, Math.round(options.heightOf?.(id) ?? options.nodeH));
+      return bordered ? base : Math.max(base, portRows.get(id) ?? 1);
+    };
 
     const leadOf = (gap: number) => (bordered ? (exitLead.get(gap) ?? 0) : 0);
 
-    // A bordered gap holds one lane per wire, the exit reference, and a column or two the
-    // router bends a wire through; a map of marks holds the same lanes and spare columns,
-    // because a wire that bends there must not fold onto another wire either. A gap that
-    // cannot route its wires without sharing a cell widens by one spare column on each
-    // side and routes again.
+    // A gap holds one lane per wire, the exit reference when boxes name their targets, and
+    // three spare cells for the router to bend a wire through; a wire that cannot bend
+    // inside those grows the gap by a spare cell on each side. Glyphs keep the same three
+    // spare cells around their lanes, with the first gap cell holding their own port.
     const minColGap = Math.max(1, Math.round(options.minColGap));
     const gapOf = (gap: number) => {
       const room = leadOf(gap) + (crossingCount.get(gap) ?? 0);
       const added = extra[gap] ?? 0;
-      return Math.max(minColGap, room + (bordered ? 3 : 4) + 2 * added);
+      return Math.max(minColGap, room + 3 + 2 * added);
     };
 
     // Where each column starts. The gaps are not equal, so the columns are placed by the
@@ -447,12 +471,14 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       }
     }
     const place = (node: LayoutNode, others: LayoutNode[], x: number, into: Map<string, Point>) => {
-      const top = node.y + 1;
-      const bottom = Math.max(top, node.y + node.h - 2);
+      const top = bordered ? node.y + 1 : node.y;
+      const bottom = bordered ? Math.max(top, node.y + node.h - 2) : Math.max(top, node.y + node.h - 1);
       const middle = Math.floor((top + bottom) / 2);
       // Rows run top to bottom in the same order as the boxes they lead to, so two edges
-      // of one box never have to cross: the upper target leaves above the lower one.
-      const start = middle - Math.floor((others.length - 1) / 2);
+      // of one box never have to cross: the upper target leaves above the lower one. A
+      // glyph starts its ports on the label row, where the mark is, and takes the rows
+      // below it for the rest.
+      const start = bordered ? middle - Math.floor((others.length - 1) / 2) : top;
       [...others]
         .sort((a, b) => a.y - b.y || a.x - b.x)
         .forEach((other, index) => {
@@ -460,17 +486,15 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
           into.set(`${node.id}|${other.id}`, { x, y: row });
         });
     };
-    // Only a box has rows to spread across: a glyph is one cell and every wire that touches
-    // it lands on that cell, so its own in/out port is already the only honest answer.
-    if (bordered) {
-      for (const [id, blockers] of incoming) {
-        const node = byId.get(id)!;
-        place(node, blockers, node.x - inset, inPorts);
-      }
-      for (const [id, targets] of outgoing) {
-        const node = byId.get(id)!;
-        place(node, targets, node.x + node.w - 1 + inset, outPorts);
-      }
+    // Every edge gets its own port cell on both sides: box ports sit on the border rows,
+    // and glyph ports sit in the free cells beside the label across its port rows.
+    for (const [id, blockers] of incoming) {
+      const node = byId.get(id)!;
+      place(node, blockers, node.x - inset, inPorts);
+    }
+    for (const [id, targets] of outgoing) {
+      const node = byId.get(id)!;
+      place(node, targets, node.x + node.w - 1 + inset, outPorts);
     }
     const portOf = (node: LayoutNode, blocker: LayoutNode): Point => inPorts.get(`${node.id}|${blocker.id}`) ?? node.inPort;
     const exitOf = (node: LayoutNode, blocker: LayoutNode): Point => outPorts.get(`${node.id}|${blocker.id}`) ?? node.outPort;
@@ -564,60 +588,26 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
 
     /**
      * The router. One rule holds the map together: two wires never share a cell in the same
-     * direction. Two wires in one cell collapse into a single line, and a map that shows a
-     * connection that is not there is worse than a map that is wide. A crossing — one wire
-     * horizontal, the other vertical, in one cell — stays allowed, because a crossing still
-     * reads as two wires meeting, which is the truth. A glyph is one row with one port cell
-     * per side, so the wires that fan out of one ticket or collect into it necessarily meet
-     * in that port cell; those edges may share it, and everything else is held apart.
+     * direction, at either zoom. Two wires in one cell collapse into a single line, and a
+     * map that shows a connection that is not there is worse than a map that is wide. A
+     * crossing — one wire horizontal, the other vertical, in one cell — stays allowed,
+     * because a crossing still reads as two wires meeting, which is the truth.
      */
-    const routeByKey = new Map(routes.map((route) => [route.key, route]));
-    const occupancy = new Map<string, { h: Set<string>; v: Set<string> }>();
-    /**
-     * A glyph node has one port cell per side, so wires that leave the same ticket or
-     * enter the same ticket share the run from that port to their own lane; that overlap
-     * is the node's own port, not a merged line. Everywhere else a cell belongs to one
-     * wire only.
-     */
-    const sharesPort = (route: Route, other: Route, key: string, direction: "h" | "v") => {
-      if (bordered || direction !== "h") return false;
-      const comma = key.indexOf(",");
-      const x = Number(key.slice(0, comma));
-      const y = Number(key.slice(comma + 1));
-      if (route.blocker.id === other.blocker.id && y === route.out.y) {
-        const gap = route.blocker.layer;
-        const lane = laneX(gap, laneOf.get(`${gap}|${route.key}`) ?? 0);
-        if (x >= Math.min(route.out.x, lane) && x <= Math.max(route.out.x, lane)) return true;
-      }
-      if (route.node.id === other.node.id && y === route.port.y) {
-        const gap = route.node.layer - 1;
-        const lane = laneX(gap, laneOf.get(`${gap}|${route.key}`) ?? 0);
-        if (x >= Math.min(lane, route.port.x) && x <= Math.max(lane, route.port.x)) return true;
-      }
-      return false;
-    };
-    const mayShare = (route: Route, owners: Set<string>, key: string, direction: "h" | "v") => {
-      if (!owners.size) return true;
-      for (const ownerKey of owners) {
-        const other = routeByKey.get(ownerKey);
-        if (!other || !sharesPort(route, other, key, direction)) return false;
-      }
-      return true;
-    };
-    const free = (route: Route, points: Point[]) => {
+    const occupancy = new Map<string, { h: boolean; v: boolean }>();
+    /** True when no cell of the path runs in a direction an earlier wire already uses. */
+    const free = (points: Point[]) => {
       for (const [key, cell] of cellsOf(points)) {
         const taken = occupancy.get(key);
         if (!taken) continue;
-        if (cell.h && !mayShare(route, taken.h, key, "h")) return false;
-        if (cell.v && !mayShare(route, taken.v, key, "v")) return false;
+        if ((cell.h && taken.h) || (cell.v && taken.v)) return false;
       }
       return true;
     };
-    const claim = (route: Route, points: Point[]) => {
+    const claim = (points: Point[]) => {
       for (const [key, cell] of cellsOf(points)) {
-        const taken = occupancy.get(key) ?? { h: new Set<string>(), v: new Set<string>() };
-        if (cell.h) taken.h.add(route.key);
-        if (cell.v) taken.v.add(route.key);
+        const taken = occupancy.get(key) ?? { h: false, v: false };
+        if (cell.h) taken.h = true;
+        if (cell.v) taken.v = true;
         occupancy.set(key, taken);
       }
     };
@@ -683,10 +673,10 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       const rows = rowsNear((route.out.y + route.port.y) / 2);
       for (const column of columns) {
         const shifted = [route.out, { x: column, y: route.out.y }, { x: column, y: route.port.y }, route.port];
-        if (free(route, shifted)) return shifted;
+        if (free(shifted)) return shifted;
         for (const row of rows) {
           const points = rowDetour(route, lane, column, row);
-          if (free(route, points)) return points;
+          if (free(points)) return points;
         }
       }
       for (const exit of columns) {
@@ -694,7 +684,23 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
           if (entry === exit) continue;
           for (const row of rows) {
             const points = around(route, exit, entry, row);
-            if (free(route, points)) return points;
+            if (free(points)) return points;
+          }
+        }
+      }
+      // A glyph's port sits in the gap itself, so a wire blocked on its port row can leave
+      // vertically first and turn out onto a free row, then come into its target's row.
+      if (!bordered) {
+        for (const row of rows) {
+          for (const entry of [...columns, lane]) {
+            const points = [
+              route.out,
+              { x: route.out.x, y: row },
+              { x: entry, y: row },
+              { x: entry, y: route.port.y },
+              route.port,
+            ];
+            if (free(points)) return points;
           }
         }
       }
@@ -716,13 +722,13 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
 
       if (span === 1) {
         const direct = [route.out, { x: lane, y: route.out.y }, { x: lane, y: route.port.y }, route.port];
-        let points = free(route, direct) ? direct : bend(route, gap, lane);
+        let points = free(direct) ? direct : bend(route, gap, lane);
         if (points === undefined) {
           // No spare column of this gap can take the bend: widen the gap and route again.
           failedGaps.add(gap);
           points = direct;
         }
-        claim(route, points);
+        claim(points);
         edges.push({ from: route.blocker.id, to: route.node.id, points });
         continue;
       }
@@ -744,7 +750,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
           // A run another wire is going to draw on this row would merge with this one.
           if (reserved.some((run) => run.key !== route.key && run.y === candidate && run.from <= to && run.to >= from)) continue;
           const attempt = [...points, { x: into, y }, { x: into, y: candidate }, { x: outOf, y: candidate }];
-          if (free(route, attempt)) {
+          if (free(attempt)) {
             row = candidate;
             points.length = 0;
             points.push(...attempt);
@@ -754,9 +760,9 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
         if (row === undefined) {
           let grownRow = grownTo;
           let grownPoints: Point[] | undefined;
-          while (grownRow < grownTo + 32) {
+          while (grownRow < grownTo + MAX_GROWN_ROWS) {
             const attempt = [...points, { x: into, y }, { x: into, y: grownRow }, { x: outOf, y: grownRow }];
-            if (free(route, attempt)) {
+            if (free(attempt)) {
               grownPoints = attempt;
               break;
             }
@@ -777,7 +783,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
         lastX = outOf;
       }
       let full: Point[] = [...points, { x: lastX, y: route.port.y }, route.port];
-      if (!free(route, full)) {
+      if (!free(full)) {
         // The final approach is part of the wire too: if another exit runs along the
         // target's row, the jump bends through a spare column of the last gap instead of
         // laying its tail on the same cells.
@@ -787,7 +793,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
         for (const column of columns) {
           if (column === lastX) continue;
           const candidate = [...points, { x: column, y }, { x: column, y: route.port.y }, route.port];
-          if (free(route, candidate)) {
+          if (free(candidate)) {
             alt = candidate;
             break;
           }
@@ -798,7 +804,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
           for (let g = gap; g < route.node.layer; g++) failedGaps.add(g);
         }
       }
-      claim(route, full);
+      claim(full);
       edges.push({ from: route.blocker.id, to: route.node.id, jump: true, points: full });
     }
 
@@ -816,11 +822,11 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     };
   };
 
-  const extra = Array.from({ length: Math.max(1, layers.length + 1) }, () => 0);
-  let result = attempt(extra);
-  for (let round = 0; result.failed.length && round < 12; round++) {
-    for (const gap of result.failed) extra[gap] = (extra[gap] ?? 0) + 1;
-    result = attempt(extra);
+  const startingExtra = Array.from({ length: Math.max(1, layers.length + 1) }, () => 0);
+  let result = attempt(startingExtra);
+  for (let round = 0; result.failed.length && round < MAX_GAP_ROUNDS; round++) {
+    for (const gap of result.failed) startingExtra[gap] = (startingExtra[gap] ?? 0) + 1;
+    result = attempt(startingExtra);
   }
   return result.layout;
 }

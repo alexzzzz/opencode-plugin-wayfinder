@@ -143,6 +143,8 @@ export interface ViewOptions {
   zoom?: number;
   /** Message from a failed refresh, shown on the warning row while the last map stays. */
   error?: string;
+  /** Source warnings from outside the layout, shown beside the layout's own warnings. */
+  warnings?: readonly string[];
 }
 
 /**
@@ -160,6 +162,7 @@ export function viewOptions(options: ViewOptions) {
     panY: options.panY ?? 0,
     zoom: options.zoom ?? DEFAULT_ZOOM,
     error: options.error ?? "",
+    warnings: options.warnings ?? [],
   };
 }
 
@@ -168,6 +171,14 @@ export type ResolvedView = ReturnType<typeof viewOptions>;
 
 /** The fields a view is made of, read from the builder so no list has to be kept by hand. */
 const VIEW_FIELDS = Object.keys(viewOptions({ width: 0, height: 0, title: "", selected: "" })) as (keyof ResolvedView)[];
+
+/** Field equality for views: warning lists compare by their entries, the rest by value. */
+function sameField(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => value === right[index]);
+  }
+  return left === right;
+}
 
 /** Header label for the zoom, shown only when it is not the default. */
 function zoomLabel(zoom: number): string {
@@ -182,7 +193,7 @@ function zoomLabel(zoom: number): string {
 export function sameView(one: ViewOptions, other: ViewOptions): boolean {
   const left = viewOptions(one);
   const right = viewOptions(other);
-  return VIEW_FIELDS.every((field) => left[field] === right[field]);
+  return VIEW_FIELDS.every((field) => sameField(left[field], right[field]));
 }
 
 /**
@@ -426,6 +437,8 @@ export interface Painting {
    *  layout's cells adds this deliberately. */
   dx: number;
   dy: number;
+  /** Rows the map owns between the header and the warning row. */
+  area: number;
   /** The view this painting was built for, every option resolved. */
   options: ResolvedView;
 }
@@ -533,13 +546,14 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   footer(frame, "wheel zoom  drag pans  enter open  q close");
   const legend = legendPlan(view.height);
   const card = drawLegend(frame, legend);
-  // A failed refresh speaks first; otherwise the layout's first warning (source warnings
-  // ride on the map card into `layout.warnings`). The text is clipped to the room left of
-  // the legend card so it never paints over the card's cells.
-  const warning = view.error || map.layout.warnings[0];
-  if (warning) {
+  // The warning row carries every problem the view knows about: a failed refresh first,
+  // then source warnings passed by the caller, then the layout's own warnings. Each keeps
+  // its place before the clip, so the row shows as many as fit and never paints over the
+  // legend card's cells.
+  const warnings = [view.error, ...view.warnings, ...map.layout.warnings].filter((warning) => warning.length > 0);
+  if (warnings.length) {
     const room = Math.max(0, card ? card.x - 2 : view.width - 2);
-    frame.text(1, view.height - 2, clip(`! ${warning}`, room), room, "warning");
+    frame.text(1, view.height - 2, clip(`! ${warnings.join(" · ")}`, room), room, "warning");
   }
   return {
     rows: frame.rows(),
@@ -550,6 +564,7 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
     layout: map.layout,
     dx: map.dx,
     dy: map.dy,
+    area: map.area,
     options: view,
   };
 }
