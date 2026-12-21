@@ -9,7 +9,7 @@
 
 import type { Point } from "./layout.ts";
 
-/** Screen rectangle of one ticket: a glyph cell in the overview, a box in the detail. */
+/** Screen rectangle of one ticket: a glyph cell at the mark level, a box at the box level. */
 export interface Target {
   readonly id: string;
   readonly x: number;
