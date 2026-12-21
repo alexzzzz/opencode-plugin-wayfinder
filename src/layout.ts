@@ -255,7 +255,11 @@ interface Columns {
 function columnsOf(tickets: Ticket[]): Columns {
   const warnings: string[] = [];
   for (const ticket of tickets) {
-    for (const warning of ticket.warnings ?? []) warnings.push(`${ticket.id}: ${warning}`);
+    for (const warning of ticket.warnings ?? []) {
+      // A map card's warnings read as statements about the map itself, without a
+      // ticket-id prefix; a ticket's own warnings keep theirs.
+      warnings.push(ticket.type === "map" ? warning : `${ticket.id}: ${warning}`);
+    }
   }
 
   // The map is the frame of the graph, not a node in it: it is drawn as one card above
