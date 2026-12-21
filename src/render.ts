@@ -60,9 +60,11 @@ function footer(frame: Frame, keys: string) {
 
 /** Rows the map keeps for itself, whatever the card wants. */
 const MIN_MAP_ROWS = 6;
-/** Rows the map may use: the panel minus the header, the warning row and the footer. */
+/** Rows the map may use: the panel minus the header, the clear row under it, the warning
+ *  row and the footer. The map stops above the warning row, so the bottom border of a
+ *  box is never erased by chrome. */
 export function mapArea(height: number): number {
-  return Math.max(MIN_MAP_ROWS, height - 3);
+  return Math.max(MIN_MAP_ROWS, height - 4);
 }
 
 /**
