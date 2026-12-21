@@ -12,10 +12,12 @@ Frames produced by the prototype are in [frames.txt](./frames.txt). Rebuild them
 | File | Role |
 | --- | --- |
 | `src/layout.ts` | Pure layout: layering, ordering, edge routing and layout warnings, plus `frontierOf`, `shortId` and `measureColumns`. No terminal, no renderer. |
-| `src/grid.ts` | Cell grid with box-drawing glyph merge, text and line runs, clipping, wrapping, rows and cell roles. |
+| `src/width.ts` | Pure display width: splits text into grapheme clusters and measures terminal columns, with wide East Asian and emoji clusters as two columns, combining marks as zero, and narrow text as one. |
+| `src/grid.ts` | Cell grid with box-drawing glyph merge, display-width text and line runs, clipping, wrapping, rows and cell roles. The grid keeps one entry per terminal column, with an empty continuation cell after a wide glyph. |
+| `src/paint.ts` | Host-agnostic panel paint: writes the cell grid to a paint sink as one whole grapheme cluster per non-continuation cell at its grid column, preserving each cell's colours. |
 | `src/legend.ts` | Legend card: plans its rows for the panel height and draws the key in the bottom-right corner. |
-| `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Returns the painting: rows and roles, one rectangle per ticket, the layout, its offset, and the view it was built for. |
-| `src/map.ts` | The map model (`MapGraph`) and the map-body section parser (`parseSections`, `bullets`). |
+| `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, one rectangle per ticket, the layout, its offset, and the view it was built for. |
+| `src/map.ts` | The map model (`MapGraph`), the map-body section parser (`parseSections`, `bullets`), and the ticket warning formatter (`ticketWarning`). |
 | `src/source/github.ts` | GitHub source: `gh` discovery, one GraphQL request per refresh, the pure `parseGithubMap` payload parser, and type-label and collection-limit warnings. |
 | `src/view.ts` | Pure view maths: selection compensation and zooming around a pointer, with no Solid or plugin state. |
 | `src/cursor.ts` | Zoom-to-pointer pin maths: the ticket under the pointer and the screen cell to keep there. |
@@ -25,13 +27,16 @@ Frames produced by the prototype are in [frames.txt](./frames.txt). Rebuild them
 | `src/nav.ts` | Arrow-key navigation over the geometry on screen. |
 | `src/click.ts` | Click, double-click and pan state machine. |
 | `src/palette.ts` | Maps cell roles to host theme colours. |
-| `src/tui.tsx` | The plugin panel: state signals, refresh timer, mouse, keyboard and wheel handling, and the frame painted through the panel box's `renderAfter` hook. |
+| `src/tui.tsx` | The plugin panel: state signals, refresh timer, mouse, keyboard and wheel handling, and the frame painted through the panel box's `renderAfter` hook via `paintCells` into the host buffer's `drawText`, one whole cluster per cell. |
 | `scripts/prototype.ts` | A synthetic 40-ticket map, written as six frames at the two panel sizes, 80×30 and 150×45. |
 
-The layout, grid, legend and renderer are renderer-agnostic on purpose: `src/tui.tsx` builds the
-frame at paint time and writes the cell grid into `OptimizedBuffer` through the panel box's
-`renderAfter` hook (a slot claim does not pick up fine-grained signal updates, so the frame is not
-a reactive text tree). The layout can be checked in a terminal before any plugin is installed.
+The layout, grid, paint, legend and renderer are renderer-agnostic on purpose: `src/tui.tsx`
+builds the frame at paint time and writes the cell grid into `OptimizedBuffer` through the
+panel box's `renderAfter` hook (a slot claim does not pick up fine-grained signal updates, so
+the frame is not a reactive text tree). The writer skips continuation cells and draws each
+whole grapheme cluster with the host's `drawText` at its grid column, so wide glyphs and
+multi-codepoint clusters keep one column per cell. The layout can be checked in a terminal
+before any plugin is installed.
 
 ## Algorithm
 
@@ -130,10 +135,10 @@ start at the first ticket and the picture is only the dependencies.
   resize and on every repaint, which is what makes a fullscreen map cover the screen instead of
   stopping at a guessed 30 rows.
 - Every box of a map has the same width. It comes from the widest top border (`✓ #16: prototype`),
-  from two lines of an average name of the map, and from the zoom: the floor is the larger of the
-  first two and a readable minimum of sixteen columns, and each unit of zoom above 1x adds six
-  columns. A name longer than the width makes its own box taller, a row per line, and no name is
-  ever cut.
+  from two lines of an average name of the map, measured in display columns, and from the
+  zoom: the floor is the larger of the first two and a readable minimum of sixteen columns,
+  and each unit of zoom above 1x adds six columns. A name longer than the width makes its own
+  box taller, a row per line, and no name is ever cut.
 - The gap between columns is travel, not style: it stays as narrow as its lanes and the exit
   reference allow, holding one lane per edge that crosses it and the `#id▸` the source writes. Each
   gap is sized on its own, so a column that unblocks one ticket sits closer to its neighbour than
