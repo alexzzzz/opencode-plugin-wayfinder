@@ -9,6 +9,7 @@
  */
 
 import { clip, wrap } from "../src/grid.ts";
+import { leakedControls } from "./controls.ts";
 import { paintMap } from "../src/render.ts";
 import { paintCells } from "../src/paint.ts";
 import { clusterWidth, displayWidth, graphemes } from "../src/width.ts";
@@ -420,38 +421,37 @@ check(`the panel paint seam emits multi-codepoint clusters whole (${hostClusterP
 check(`the panel paint seam preserves each cell's colours and role (${hostColorProblems.slice(0, 3).join("; ") || "preserved"})`, hostColorProblems.length === 0);
 
 // Issue text carrying terminal control characters is cleaned at the frame boundary:
-// no painted cell, row or host paint call carries C0/DEL/C1 or bidi controls, the frame,
-// box borders, widths and line layout match the same map with the characters stripped
-// beforehand, and ordinary wide, joined, variation-selector and combining clusters stay
-// whole beside them.
-const FORBIDDEN_CONTROL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
-const FORBIDDEN_CONTROL_ALL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
-const stripControls = (value: string) => value.replace(FORBIDDEN_CONTROL_ALL, "");
+// none of the dropped fixture characters reaches a painted cell, row or host paint call,
+// the frame, box borders, widths and line layout match literal cleaned fixtures, and
+// ordinary wide, joined, variation-selector and combining clusters stay whole beside them.
 const dirtyMapTitle = `地图 \x1b[31mMap\x07\n\t\u202Eover\u2066ride\u2069 🚀`;
 const dirtyTitle = `\x1b[2J中文字符 🚀\x07\n\t\u202E ${FAMILY} cafe${COMBINING} ⚠️\u007F\u0085`;
 const dirtyAssignee = `al\x1b[0mex\x07\n\t\u202Ezz`;
+const cleanMapTitle = "地图 [31mMapoverride 🚀";
+const cleanTitle = `[2J中文字符 🚀 ${FAMILY} cafe${COMBINING} ⚠️`;
+const cleanAssignee = "al[0mexzz";
 const dirtyMap: Ticket[] = [
   { id: "gh:100", title: dirtyMapTitle, type: "map", status: "open", blockedBy: [] },
   { id: "gh:901", title: dirtyTitle, type: "task", status: "open", assignee: dirtyAssignee, blockedBy: [] },
   { id: "gh:902", title: "Plain follow-up", type: "task", status: "open", blockedBy: ["gh:901"] },
 ];
-const cleanMap: Ticket[] = dirtyMap.map((ticket) => ({
-  ...ticket,
-  title: stripControls(ticket.title),
-  ...(ticket.assignee !== undefined ? { assignee: stripControls(ticket.assignee) } : {}),
-}));
+const cleanMap: Ticket[] = [
+  { id: "gh:100", title: cleanMapTitle, type: "map", status: "open", blockedBy: [] },
+  { id: "gh:901", title: cleanTitle, type: "task", status: "open", assignee: cleanAssignee, blockedBy: [] },
+  { id: "gh:902", title: "Plain follow-up", type: "task", status: "open", blockedBy: ["gh:901"] },
+];
 const dirtyView = { width: 160, height: 40, title: dirtyMapTitle, selected: "gh:901", zoom: 1 };
-const cleanView = { ...dirtyView, title: stripControls(dirtyMapTitle) };
+const cleanView = { ...dirtyView, title: cleanMapTitle };
 const dirtyPainting = paintMap(dirtyMap, dirtyView);
 const cleanPainting = paintMap(cleanMap, cleanView);
 const dirtyCellHits: string[] = [];
 for (let y = 0; y < dirtyPainting.cells.length; y++) {
   for (let x = 0; x < dirtyPainting.cells[y]!.length; x++) {
     const cell = dirtyPainting.cells[y]![x]!;
-    if (FORBIDDEN_CONTROL.test(cell)) dirtyCellHits.push(`${x},${y} "${cell}"`);
+    if (leakedControls(cell).length > 0) dirtyCellHits.push(`${x},${y} "${cell}"`);
   }
 }
-const dirtyRowHits = dirtyPainting.rows.flatMap((row, y) => (FORBIDDEN_CONTROL.test(row) ? [`${y}`] : []));
+const dirtyRowHits = dirtyPainting.rows.flatMap((row, y) => (leakedControls(row).length > 0 ? [`${y}`] : []));
 const dirtyHost = new FakeHost(dirtyView.width, dirtyView.height);
 const dirtyHostCells = dirtyPainting.cells.map((row, y) =>
   row.map((ch, x) => {
@@ -460,15 +460,15 @@ const dirtyHostCells = dirtyPainting.cells.map((row, y) =>
   }),
 );
 paintCells(dirtyHostCells, dirtyHost, 0, 0);
-const dirtyHostHits = dirtyHost.drawn.filter((text) => FORBIDDEN_CONTROL.test(text));
+const dirtyHostHits = dirtyHost.drawn.filter((text) => leakedControls(text).length > 0);
 const dirtyRendered = dirtyPainting.rows.join("\n");
 check(
-  `control characters never reach painted cells, rows or host paint calls (cells ${dirtyCellHits.slice(0, 3).join("; ") || "clean"}, rows ${dirtyRowHits.join(",") || "clean"}, host ${dirtyHostHits.slice(0, 3).join("; ") || "clean"})`,
+  `dropped fixture characters never reach painted cells, rows or host paint calls (cells ${dirtyCellHits.slice(0, 3).join("; ") || "clean"}, rows ${dirtyRowHits.join(",") || "clean"}, host ${dirtyHostHits.slice(0, 3).join("; ") || "clean"})`,
   dirtyCellHits.length === 0 &&
     dirtyRowHits.length === 0 &&
     dirtyHostHits.length === 0 &&
-    dirtyPainting.rows.every((row) => !FORBIDDEN_CONTROL.test(row)) &&
-    dirtyHost.rows().every((row) => !FORBIDDEN_CONTROL.test(row)),
+    dirtyPainting.rows.every((row) => leakedControls(row).length === 0) &&
+    dirtyHost.rows().every((row) => leakedControls(row).length === 0),
 );
 check(
   "the box frame, borders, widths and line layout stay intact with control characters in issue text",

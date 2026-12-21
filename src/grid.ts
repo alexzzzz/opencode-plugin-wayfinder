@@ -7,7 +7,7 @@
 
 import { cleanText, clusterWidth, displayWidth, graphemes } from "./width.ts";
 
-export { cleanText, clusterWidth, displayWidth, graphemes };
+export { clusterWidth, displayWidth, graphemes };
 
 const N = 1;
 const E = 2;

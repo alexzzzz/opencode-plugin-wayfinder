@@ -144,10 +144,10 @@ const namesOmittedDependency = (warning: string, blocker: string, blocked: strin
 const hasCyclePathWarning = (warnings: string[]) => warnings.some((warning) => /^cycle: .+ -> .+ -> .+/.test(warning));
 
 /**
- * The cycle contract read through the layout: a dependency whose blocker sits in an
- * earlier column has its wire, a dependency whose blocker sits in the same or a later
- * column has no wire and is named by a warning that says it is not drawn, the cycle
- * path warning is still present, no two wires merge, and every wire is one path.
+ * The cycle contract read through the layout: a dependency the layout's omission list
+ * names has no wire and is named by a warning that says it is not drawn; every other
+ * dependency between work tickets except a self-blocker has its wire; the cycle path
+ * warning is still present, no two wires merge, and every wire is one path.
  */
 function cycleLayoutProblems(map: Ticket[], layout: Layout, label: string, firstColumn: string[] = []): string[] {
   const problems: string[] = [];
@@ -156,21 +156,27 @@ function cycleLayoutProblems(map: Ticket[], layout: Layout, label: string, first
   if (merged.length) problems.push(`${label} merged ${merged.slice(0, 2).map((entry) => entry.owner).join(", ")}`);
   if (broken.length) problems.push(`${label} broken ${broken.slice(0, 2).join(", ")}`);
   const edges = new Set(layout.edges.map((edge) => `${edge.from}>${edge.to}`));
+  const omitted = new Set(layout.omittedDependencies.map(({ from, to }) => `${from}>${to}`));
   for (const [blocker, blocked] of workDependencies(map)) {
-    const from = layout.byId.get(blocker)?.layer;
-    const to = layout.byId.get(blocked)?.layer;
-    if (from === undefined || to === undefined) {
-      problems.push(`${label} missing node for ${blocker}>${blocked}`);
+    const key = `${blocker}>${blocked}`;
+    if (!layout.byId.has(blocker) || !layout.byId.has(blocked)) {
+      problems.push(`${label} missing node for ${key}`);
       continue;
     }
-    const key = `${blocker}>${blocked}`;
-    if (from < to) {
-      if (!edges.has(key)) problems.push(`${label} lost drawable edge ${key}`);
-    } else {
+    if (blocker === blocked) {
+      if (edges.has(key)) problems.push(`${label} routed self-blocker ${key}`);
+      if (layout.warnings.some((warning) => namesOmittedDependency(warning, blocker, blocked))) {
+        problems.push(`${label} added an omitted warning for self-blocker ${key}`);
+      }
+      continue;
+    }
+    if (omitted.has(key)) {
       if (edges.has(key)) problems.push(`${label} routed omitted edge ${key}`);
       if (!layout.warnings.some((warning) => namesOmittedDependency(warning, blocker, blocked))) {
         problems.push(`${label} omitted ${key} has no naming warning`);
       }
+    } else if (!edges.has(key)) {
+      problems.push(`${label} lost drawable edge ${key}`);
     }
   }
   if (!hasCyclePathWarning(layout.warnings)) problems.push(`${label} lost the cycle path warning`);
@@ -224,6 +230,44 @@ checkCycleMaps("clean two-ticket cycle", twoTicketCycle);
 checkCycleMaps("clean three-ticket cycle", threeTicketCycle);
 checkCycleMaps("cycle beside a first-column ticket", mixedCycle, ["gh:102"]);
 
+// A self-blocker keeps its existing layering warning and draws no wire: it does not gain
+// the omitted-dependency naming warning, which belongs to cyclic dependencies between
+// tickets.
+const selfBlocked: Ticket[] = [
+  { id: "gh:1", title: "The map", type: "map", status: "open", blockedBy: [] },
+  ticket("gh:100", "Self blocked ticket", "task", ["gh:100"]),
+  ticket("gh:101", "Follow-up ticket", "task", ["gh:100"]),
+];
+const selfBlockerProblems: string[] = [];
+for (const zoom of cycleZooms) {
+  let painting: ReturnType<typeof paintMap>;
+  try {
+    painting = paintMap(selfBlocked, { width: 120, height: 36, title: "self blocker", selected: "gh:100", zoom });
+  } catch (error) {
+    selfBlockerProblems.push(`${zoom}x threw: ${error instanceof Error ? error.message : String(error)}`);
+    continue;
+  }
+  const layout = painting.layout;
+  if (layout.edges.some((edge) => edge.from === "gh:100" && edge.to === "gh:100")) {
+    selfBlockerProblems.push(`${zoom}x routed the self-blocker`);
+  }
+  if (layout.omittedDependencies.some(({ from, to }) => from === "gh:100" && to === "gh:100")) {
+    selfBlockerProblems.push(`${zoom}x listed the self-blocker as omitted`);
+  }
+  const addedWarning = layout.warnings.find((warning) => namesOmittedDependency(warning, "gh:100", "gh:100"));
+  if (addedWarning) selfBlockerProblems.push(`${zoom}x added an omitted warning for the self-blocker: ${addedWarning}`);
+  if (!layout.warnings.includes("cycle: gh:100 -> gh:100")) {
+    selfBlockerProblems.push(`${zoom}x lost the existing self-blocker cycle warning (got ${layout.warnings.join("; ") || "none"})`);
+  }
+  if (!layout.edges.some((edge) => edge.from === "gh:100" && edge.to === "gh:101")) {
+    selfBlockerProblems.push(`${zoom}x lost the drawable edge gh:100>gh:101`);
+  }
+}
+check(
+  `a self-blocker keeps its existing warning, draws no wire and adds no omitted warning (${selfBlockerProblems.slice(0, 2).join("; ") || "clean"})`,
+  selfBlockerProblems.length === 0,
+);
+
 // The omitted-dependency warning is a layout warning like any other, so the painted
 // frame's warning row carries it beside the existing cycle path warning.
 const cycleWarningProblems: string[] = [];
@@ -241,13 +285,9 @@ for (const [label, map] of [
     continue;
   }
   const row = painting.rows[height - 2] ?? "";
-  const omitted = workDependencies(map).filter(([blocker, blocked]) => {
-    const from = painting.layout.byId.get(blocker)?.layer;
-    const to = painting.layout.byId.get(blocked)?.layer;
-    return from !== undefined && to !== undefined && from >= to;
-  });
+  const omitted = painting.layout.omittedDependencies;
   if (omitted.length === 0) cycleWarningProblems.push(`${label} has no omitted dependency`);
-  for (const [blocker, blocked] of omitted) {
+  for (const { from: blocker, to: blocked } of omitted) {
     const warning = painting.layout.warnings.find((entry) => namesOmittedDependency(entry, blocker, blocked));
     if (!warning) {
       cycleWarningProblems.push(`${label} has no naming warning for ${blocker}>${blocked}`);

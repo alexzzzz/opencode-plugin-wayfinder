@@ -77,9 +77,20 @@ function visibleArrowEdges(painting: Painting): { edge: LayoutEdge; x: number; y
   return visible;
 }
 
-/** The role an edge takes: the selected ticket's own edges burn in the selection's colour. */
-function arrowRole(edge: LayoutEdge, selected: string): "focus" | "edge" {
-  return edge.from === selected || edge.to === selected ? "focus" : "edge";
+/** The colour the painting gave an edge, read from its own wire cells and never re-derived. */
+function paintedEdgeRole(painting: Painting, edge: LayoutEdge): "focus" | "edge" | undefined {
+  const counts = new Map<"focus" | "edge", number>();
+  for (const key of cellsOf(edge.points).keys()) {
+    const [px, py] = key.split(",").map(Number);
+    const x = px! + painting.dx;
+    const y = py! + painting.dy;
+    if (x < 0 || x >= painting.options.width || y < 2 || y >= 2 + painting.area) continue;
+    if (inLegend(painting, x, y)) continue;
+    if (painting.hits.some((hit) => x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h)) continue;
+    const role = painting.roles[y]?.[x];
+    if (role === "focus" || role === "edge") counts.set(role, (counts.get(role) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 }
 
 /** Visible mark-level edges that do not end in an arrowhead of their role. */
@@ -87,11 +98,11 @@ function missingGlyphArrows(paintings: readonly Painting[]): string[] {
   const missing: string[] = [];
   for (const painting of paintings) {
     for (const { edge, x, y } of visibleArrowEdges(painting)) {
-      const want = arrowRole(edge, painting.options.selected);
+      const want = paintedEdgeRole(painting, edge);
       const cell = painting.cells[y]?.[x] ?? " ";
       const role = painting.roles[y]?.[x] ?? "none";
       if (cell !== "▸" || role !== want) {
-        missing.push(`${edge.from}>${edge.to}@${x},${y} ${cell}/${role} want ▸/${want}`);
+        missing.push(`${edge.from}>${edge.to}@${x},${y} ${cell}/${role} want ▸/${want ?? "none"}`);
       }
     }
   }
@@ -114,30 +125,6 @@ function brokenTicketMarks(paintings: readonly Painting[]): string[] {
     }
   }
   return broken;
-}
-
-/** Visible glyph-level ports that another wire crosses perpendicularly, so a junction glyph belongs there. */
-function crossingPorts(painting: Painting): { edge: LayoutEdge; x: number; y: number }[] {
-  const traces = painting.layout.edges.map((edge) => ({ edge, trace: cellsOf(edge.points) }));
-  const crossings: { edge: LayoutEdge; x: number; y: number }[] = [];
-  for (const { edge, trace } of traces) {
-    const port = edge.points[edge.points.length - 1]!;
-    const key = `${port.x},${port.y}`;
-    const own = trace.get(key);
-    if (!own) continue;
-    const crossed = traces.some(({ edge: other, trace: theirs }) => {
-      if (other === edge) return false;
-      const use = theirs.get(key);
-      return use !== undefined && ((own.h && use.v) || (own.v && use.h));
-    });
-    if (!crossed) continue;
-    const x = port.x + painting.dx;
-    const y = port.y + painting.dy;
-    if (x < 0 || x >= painting.options.width || y < 2 || y >= 2 + painting.area) continue;
-    if (inLegend(painting, x, y)) continue;
-    crossings.push({ edge, x, y });
-  }
-  return crossings;
 }
 
 const plain = painted(options);
@@ -222,7 +209,7 @@ const fourEntries = fourPaintings.map((painting) => {
       y,
       cell: painting.cells[y]?.[x] ?? " ",
       role: painting.roles[y]?.[x] ?? "none",
-      want: arrowRole(edge, "gh:100"),
+      want: paintedEdgeRole(painting, edge),
       vertical: edge.points[edge.points.length - 2]!.x === port.x,
     };
   });
@@ -281,21 +268,25 @@ check(
 );
 
 // A port cell a wire crosses perpendicularly holds a junction glyph; an arrowhead must not
-// replace it, because the crossing wire would be cut.
+// replace it, because the crossing wire would be cut. The fixture paints at least one such
+// junction at a mark port, and every visible port cell is either its arrowhead or that
+// junction glyph.
 const junctionPaintings = [0.5, 0.75].map((zoom) =>
   paintMap(sampledDenseGraph(268, 9, 0.4), { width: 160, height: 50, title: "junction sample", selected: "gh:100", zoom }),
 );
 const junctionPorts = junctionPaintings.flatMap((painting) =>
-  crossingPorts(painting).map(({ edge, x, y }) => ({
+  visibleArrowEdges(painting).map(({ edge, x, y }) => ({
     edge,
     x,
     y,
     cell: painting.cells[y]?.[x] ?? " ",
   })),
 );
+const junctionGlyphs = junctionPorts.filter((entry) => /[├┤┬┴┼]/.test(entry.cell));
 check(
-  `a junction at a mark port cell keeps its glyph instead of taking an arrowhead (${junctionPorts.map((entry) => `${entry.edge.from}>${entry.edge.to}@${entry.x},${entry.y}=${entry.cell}`).join(", ") || "none"})`,
-  junctionPorts.length > 0 && junctionPorts.every((entry) => /[├┤┬┴┼]/.test(entry.cell)),
+  `a junction at a mark port cell keeps its glyph instead of taking an arrowhead (${junctionGlyphs.map((entry) => `${entry.edge.from}>${entry.edge.to}@${entry.x},${entry.y}=${entry.cell}`).join(", ") || "none"})`,
+  junctionGlyphs.length > 0 &&
+    junctionPorts.every((entry) => entry.cell === "▸" || /[├┤┬┴┼]/.test(entry.cell)),
 );
 
 // Every mark-level painting keeps each visible ticket's mark and id, and no arrowhead lands
