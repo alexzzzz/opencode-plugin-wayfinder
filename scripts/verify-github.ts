@@ -6,6 +6,7 @@
  */
 
 import { GRAPHQL, parseGithubMap, type GithubMapIssue, type GithubPayload, type GithubIssueNode } from "../src/source/github.ts";
+import { leakedControls } from "./controls.ts";
 import { paintMap } from "../src/render.ts";
 import type { Ticket } from "../src/layout.ts";
 
@@ -451,12 +452,9 @@ check(
     warningRow.slice(0, warningCard.x).includes("…"),
 );
 
-// Issue text from GitHub is cleaned before it enters the map model: C0 controls, DEL,
-// C1 controls and bidirectional embedding/override/isolate controls are stripped from
-// the map title, each ticket title and each assignee, while ordinary Unicode stays.
-const FORBIDDEN_CONTROL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/;
-const FORBIDDEN_CONTROL_ALL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
-const stripControls = (value: string) => value.replace(FORBIDDEN_CONTROL_ALL, "");
+// Issue text from GitHub is cleaned before it enters the map model: the dropped fixture
+// characters are stripped from the map title, each ticket title and each assignee while
+// ordinary Unicode stays, asserted against literal cleaned strings.
 const dirtyMapTitle = `地图 \x1b[31mMap\x07\n\t\u202Eover\u2066ride\u2069 🚀`;
 const dirtyTicketTitle = `\x1b[0mTicket 🚀 地图 cafe\u0301\x07\n\t\u202Etwo\u2066x\u2069`;
 const dirtyAssignee = `al\x1b[0mice\x07\n\t\u202Ezz`;
@@ -484,19 +482,16 @@ const cleanedTicket = cleaned.tickets.find((ticket) => ticket.id === "gh:801");
 check(
   `the parsed graph title and map card title drop control characters (got "${cleaned.title}" / "${cleanedRoot?.title}")`,
   cleaned.title === cleanMapTitle &&
-    cleaned.title === stripControls(dirtyMapTitle) &&
     cleanedRoot?.title === cleanMapTitle &&
-    !FORBIDDEN_CONTROL.test(cleaned.title) &&
-    !FORBIDDEN_CONTROL.test(cleanedRoot?.title ?? ""),
+    leakedControls(cleaned.title).length === 0 &&
+    leakedControls(cleanedRoot?.title ?? "").length === 0,
 );
 check(
   `the parsed ticket title and assignee drop control characters (got "${cleanedTicket?.title}" / "${cleanedTicket?.assignee}")`,
   cleanedTicket?.title === cleanTicketTitle &&
-    cleanedTicket?.title === stripControls(dirtyTicketTitle) &&
     cleanedTicket?.assignee === cleanAssignee &&
-    cleanedTicket?.assignee === stripControls(dirtyAssignee) &&
-    !FORBIDDEN_CONTROL.test(cleanedTicket?.title ?? "") &&
-    !FORBIDDEN_CONTROL.test(cleanedTicket?.assignee ?? ""),
+    leakedControls(cleanedTicket?.title ?? "").length === 0 &&
+    leakedControls(cleanedTicket?.assignee ?? "").length === 0,
 );
 check(
   "cleaning keeps CJK, emoji and combining marks intact",

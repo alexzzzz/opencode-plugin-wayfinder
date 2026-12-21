@@ -12,7 +12,7 @@ import { ROLES, type Role } from "../src/grid.ts";
 import { inLegend, paintMap } from "../src/render.ts";
 import { palette, type ThemeColors } from "../src/palette.ts";
 import { legendPlan } from "../src/legend.ts";
-import { pressAt, resolveClick } from "../src/click.ts";
+import { legendEdgeProbe, legendEdgeProblems } from "./legend-edge.ts";
 import { zoomAt } from "../src/view.ts";
 import { mapFrame } from "./frame.ts";
 import type { Ticket } from "../src/layout.ts";
@@ -148,19 +148,10 @@ check(
     !inLegend(painted, lastColumn, card.y + 1),
 );
 
-const lastPress = pressAt(painted, lastColumn, card.y + 1);
-const lastClick = resolveClick(lastPress, undefined, 1000);
-check("the last column beside the legend is not chrome", lastPress.chrome !== true && lastPress.id === undefined);
+const edgeProblems = legendEdgeProblems(legendEdgeProbe(painted, undefined, 1000));
 check(
-  `a press on the last column beside the legend clears the selection (got ${lastClick.clear === true ? "clear" : "keep"})`,
-  lastClick.clear === true && lastClick.select === undefined && lastClick.open === undefined,
-);
-const cardPress = pressAt(painted, card.x + 2, card.y + 1);
-const cardClick = resolveClick(cardPress, undefined, 1000);
-check("a press on the real legend card is chrome", cardPress.chrome === true && cardPress.id === undefined);
-check(
-  "a press on the real legend card selects nothing, clears nothing and opens nothing",
-  cardClick.select === undefined && cardClick.open === undefined && cardClick.clear !== true,
+  `the last column beside the legend is empty map space that clears the selection, while the card itself is chrome (${edgeProblems.slice(0, 2).join("; ") || "clean"})`,
+  edgeProblems.length === 0,
 );
 
 const nextZoom = paintMap(tickets, { ...options, zoom: 3 });
