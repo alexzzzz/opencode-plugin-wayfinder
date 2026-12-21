@@ -111,8 +111,8 @@ function drawEdge(
   for (let i = 0; i < edge.points.length - 1; i++) {
     const a = edge.points[i];
     const b = edge.points[i + 1];
-    if (a.y === b.y) frame.hLine(a.x + dx, b.x + dx, a.y + dy, role);
-    else frame.vLine(a.y + dy, b.y + dy, a.x + dx, role);
+    if (a.y === b.y) frame.hRun(a.x + dx, b.x + dx, a.y + dy, role);
+    else frame.vRun(a.y + dy, b.y + dy, a.x + dx, role);
   }
 
   // The exit says what the wire leads to: `#397▸` right after the box that unblocks it.

@@ -9,7 +9,7 @@
 import { frontierOf, layoutGraph, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
 import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
 import { scalePan } from "../src/pan.ts";
-import { paintMap, type Painting, type ViewOptions } from "../src/render.ts";
+import { displayWidth, paintMap, type Painting, type ViewOptions } from "../src/render.ts";
 import { mapFrame } from "./frame.ts";
 import { compensation, zoomAt } from "../src/view.ts";
 import { ZOOM_STEPS, clampZoom, formatZoom, isDefaultZoom, spaced, stepZoom } from "../src/zoom.ts";
@@ -164,11 +164,16 @@ const boxWidth = [...widths][0]!;
 check(`every box of a map has one width (got ${[...widths].join(", ")})`, widths.size === 1);
 check("every step renders without throwing", [...glyphFrames, ...boxed].every((entry) => entry.frame.length > 0));
 
-const meanTitle = Math.round(tickets.reduce((sum, ticket) => sum + ticket.title.length, 0) / tickets.length);
+const meanTitle = Math.round(tickets.reduce((sum, ticket) => sum + displayWidth(ticket.title), 0) / tickets.length);
 const baseWidth = Math.min(...painted({ ...wide, zoom: 1 }).hits.map((hit) => hit.w));
+// Paint a single ticket whose name is as wide as the average name of the map: the
+// narrowest box must hold it in two body lines. Reading the painted box's height tests
+// the sizing rule through the renderer instead of repeating its formula.
+const averageName: Ticket = { id: "t1", title: "a".repeat(meanTitle), type: "task", status: "open", blockedBy: [] };
+const averageBox = paintMap([averageName], { width: 120, height: 20, title: "width check", selected: "t1", zoom: 1 }).hits[0]!;
 check(
-  `the narrowest box holds an average name in two lines (${meanTitle} chars in ${baseWidth - 4} columns)`,
-  baseWidth - 4 >= Math.ceil(meanTitle / 2),
+  `the narrowest box holds an average name in two lines (${meanTitle} columns in a ${baseWidth}-wide box; average box ${averageBox.w} wide, ${averageBox.h} rows high)`,
+  averageBox.h <= 4 && averageBox.w <= baseWidth,
 );
 
 const twoLines: Ticket[] = [
@@ -176,7 +181,7 @@ const twoLines: Ticket[] = [
 ];
 const twoLineOptions = { width: 120, height: 20, title: "width check", selected: "t1", zoom: 2 };
 check(
-  `a name of thirty characters takes two lines or fewer (${twoLines[0]!.title.length} in a ${boxWidth}-wide box)`,
+  `a name of thirty characters takes two lines or fewer (${displayWidth(twoLines[0]!.title)} columns in a ${boxWidth}-wide box)`,
   paintMap(twoLines, twoLineOptions).hits[0]!.h <= 4,
 );
 

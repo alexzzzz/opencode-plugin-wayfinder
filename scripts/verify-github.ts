@@ -334,21 +334,33 @@ check(
   healthyTotals.warnings.length === 0,
 );
 
+const truncationCase = (
+  graph: ReturnType<typeof parse>,
+  name: string,
+  describes: string,
+  scope: string,
+  extra?: (warning: string) => boolean,
+) => {
+  const warning = graph.warnings.find((entry) => entry.includes(name));
+  check(
+    `truncated ${name} warn naming ${describes} (got ${graph.warnings.join("; ") || "none"})`,
+    graph.warnings.length === 1 && warning !== undefined && warning.includes(scope) && (extra?.(warning) ?? true),
+  );
+  check(
+    `the ${name} truncation warning reaches the frame's warning row (got "${warningRowFor(graph).row.trim()}")`,
+    rowShows(graph, warning),
+  );
+};
+
 // Fewer returned nodes than totalCount for each collection warns on the map card and reaches
 // the frame's warning row through the painting entry point.
 const truncatedSubIssues = parse(payload([node(611, { labels: ["wayfinder:task"] })], SECTIONS, 5));
-const subIssuesWarning = truncatedSubIssues.warnings.find((warning) => warning.includes("sub-issues"));
-check(
-  `truncated sub-issues warn naming the map issue and counts (got ${truncatedSubIssues.warnings.join("; ") || "none"})`,
-  truncatedSubIssues.warnings.length === 1 &&
-    subIssuesWarning !== undefined &&
-    subIssuesWarning.includes(`#${MAP}`) &&
-    subIssuesWarning.includes("1") &&
-    subIssuesWarning.includes("5"),
-);
-check(
-  `the sub-issue truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedSubIssues).row.trim()}")`,
-  rowShows(truncatedSubIssues, subIssuesWarning),
+truncationCase(
+  truncatedSubIssues,
+  "sub-issues",
+  "the map issue and counts",
+  `#${MAP}`,
+  (warning) => warning.includes("1") && warning.includes("5"),
 );
 
 const truncatedBlockers = parse(
@@ -357,39 +369,15 @@ const truncatedBlockers = parse(
     node(622, { labels: ["wayfinder:task"], blockedByTotal: 0 }),
   ]),
 );
-const blockersWarning = truncatedBlockers.warnings.find((warning) => warning.includes("blockers"));
-check(
-  `truncated blockers warn naming the ticket and collection (got ${truncatedBlockers.warnings.join("; ") || "none"})`,
-  truncatedBlockers.warnings.length === 1 && blockersWarning !== undefined && blockersWarning.includes("#621"),
-);
-check(
-  `the blocker truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedBlockers).row.trim()}")`,
-  rowShows(truncatedBlockers, blockersWarning),
-);
+truncationCase(truncatedBlockers, "blockers", "the ticket and collection", "#621");
 
 const truncatedLabels = parse(payload([node(631, { labels: ["wayfinder:task"], labelsTotal: 20 })]));
-const labelsWarning = truncatedLabels.warnings.find((warning) => warning.includes("labels"));
-check(
-  `truncated labels warn naming the ticket and collection (got ${truncatedLabels.warnings.join("; ") || "none"})`,
-  truncatedLabels.warnings.length === 1 && labelsWarning !== undefined && labelsWarning.includes("#631"),
-);
-check(
-  `the label truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedLabels).row.trim()}")`,
-  rowShows(truncatedLabels, labelsWarning),
-);
+truncationCase(truncatedLabels, "labels", "the ticket and collection", "#631");
 
 const truncatedAssignees = parse(
   payload([node(641, { labels: ["wayfinder:task"], assignee: "alexzzzz", assigneesTotal: 5 })]),
 );
-const assigneesWarning = truncatedAssignees.warnings.find((warning) => warning.includes("assignees"));
-check(
-  `truncated assignees warn naming the ticket and collection (got ${truncatedAssignees.warnings.join("; ") || "none"})`,
-  truncatedAssignees.warnings.length === 1 && assigneesWarning !== undefined && assigneesWarning.includes("#641"),
-);
-check(
-  `the assignee truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedAssignees).row.trim()}")`,
-  rowShows(truncatedAssignees, assigneesWarning),
-);
+truncationCase(truncatedAssignees, "assignees", "the ticket and collection", "#641");
 
 // An untyped sub-issue and a truncated collection both keep their warnings in the graph,
 // while the frame's warning row still shows a source warning.

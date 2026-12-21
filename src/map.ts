@@ -56,3 +56,11 @@ export function bullets(section: string | undefined): string[] {
     .map((line) => line.slice(2).trim())
     .filter((line) => line.length > 0 && !line.startsWith("<!--"));
 }
+
+/**
+ * A ticket warning as the frame reads it: a map card's warnings are statements about the
+ * map itself and stay bare, while a ticket's own warnings keep their ticket-id prefix.
+ */
+export function ticketWarning(ticket: Ticket, warning: string): string {
+  return ticket.type === "map" ? warning : `${ticket.id}: ${warning}`;
+}

@@ -85,6 +85,12 @@ function typeOf(labels: string[]): TicketType | undefined {
   return undefined;
 }
 
+/** A collection as the GraphQL query asks for it: one page of nodes beside its total. */
+export interface GithubCollection<T> {
+  totalCount?: number;
+  nodes: T[];
+}
+
 export interface GithubIssueNode {
   number: number;
   title: string;
@@ -92,9 +98,9 @@ export interface GithubIssueNode {
   /** How GitHub closed it: `NOT_PLANNED` is a ticket closed without the work. */
   stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   url: string;
-  labels: { totalCount?: number; nodes: Array<{ name: string }> };
-  assignees: { totalCount?: number; nodes: Array<{ login: string }> };
-  blockedBy: { totalCount?: number; nodes: Array<{ number: number; state: "OPEN" | "CLOSED" }> };
+  labels: GithubCollection<{ name: string }>;
+  assignees: GithubCollection<{ login: string }>;
+  blockedBy: GithubCollection<{ number: number; state: "OPEN" | "CLOSED" }>;
 }
 
 export interface GithubMapIssue {
@@ -104,7 +110,7 @@ export interface GithubMapIssue {
   stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   url: string;
   body: string;
-  subIssues: { totalCount?: number; nodes: GithubIssueNode[] };
+  subIssues: GithubCollection<GithubIssueNode>;
 }
 
 export interface GithubPayload {

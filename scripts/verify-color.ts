@@ -84,8 +84,16 @@ check(`a selected glyph takes the accent on its number (got ${farNumber("t3")})`
 // the id and the name of a closed ticket all read as chrome, and a closed block's
 // frame is as quiet as the wires.
 const typeOf = (id: string) => boxOf(id);
-/** Where the type word starts on the top border: mark, space, id, colon, space. */
-const typeColumn = (id: string) => typeOf(id).x + 2 + 2 + id.replace(/^gh:/, "#").length + 2;
+/** Where the type word starts on the top border, read from the painted cells. */
+const typeColumn = (id: string): number => {
+  const box = typeOf(id);
+  const type = tickets.find((ticket) => ticket.id === id)!.type;
+  const row = painted.cells[box.y] ?? [];
+  for (let x = box.x + 2; x + type.length <= box.x + box.w - 1; x++) {
+    if (row.slice(x, x + type.length).join("") === type) return x;
+  }
+  return -1;
+};
 for (const [id, label] of [["t2", "a prototype"], ["t5", "a research ticket"], ["t4", "a task"]] as const) {
   check(
     `${label}: the type word is plain chrome (got ${roleAt(typeColumn(id), typeOf(id).y)})`,

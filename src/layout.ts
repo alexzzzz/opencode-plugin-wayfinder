@@ -10,6 +10,8 @@
  * much of the result fits.
  */
 
+import { ticketWarning } from "./map.ts";
+
 export type TicketType = "research" | "prototype" | "grilling" | "task" | "map";
 
 export interface Ticket {
@@ -254,9 +256,7 @@ function columnsOf(tickets: Ticket[]): Columns {
   const warnings: string[] = [];
   for (const ticket of tickets) {
     for (const warning of ticket.warnings ?? []) {
-      // A map card's warnings read as statements about the map itself, without a
-      // ticket-id prefix; a ticket's own warnings keep theirs.
-      warnings.push(ticket.type === "map" ? warning : `${ticket.id}: ${warning}`);
+      warnings.push(ticketWarning(ticket, warning));
     }
   }
 
