@@ -15,8 +15,7 @@ import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { frontierOf, type Ticket } from "./layout.ts";
 import type { MapGraph } from "./map.ts";
-import { NO_PAN, beginGrab, dragTo, scalePan, type Grab, type Pan } from "./pan.ts";
-import { panToPin, pinAt } from "./cursor.ts";
+import { NO_PAN, beginGrab, dragTo, type Grab, type Pan } from "./pan.ts";
 import { DOUBLE_CLICK_MS, DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
@@ -33,6 +32,7 @@ import {
 import { step, type Direction } from "./nav.ts";
 import { loadGithubMap } from "./source/github.ts";
 import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
+import { compensation, zoomAt } from "./view.ts";
 
 const NAME = "wayfinder";
 const ID = "wayfinder.tui";
@@ -238,22 +238,6 @@ function openSelected() {
 }
 
 /**
- * The pan that keeps a block under the pointer when the selection changes: `painting` is
- * the frame on screen, `target` the painting of the view being selected, and the pan is the
- * one that frame was painted with. Each side is one painting, so the distance is read from
- * one layout pass per view.
- */
-export function compensation(painting: Painting, target: Painting, anchor: string | undefined): Pan | undefined {
-  const was = anchor ? painting.hits.find((hit) => hit.id === anchor) : undefined;
-  const now = anchor ? target.hits.find((hit) => hit.id === anchor) : undefined;
-  if (!was || !now || (was.x === now.x && was.y === now.y)) return undefined;
-  return {
-    x: painting.options.panX + (was.x - now.x),
-    y: painting.options.panY + (was.y - now.y),
-  };
-}
-
-/**
  * Select a ticket, or none, without moving the map under the pointer. A map wider than the
  * panel is laid out centred on the selection, so a plain `setSelected` would scroll the
  * block the user just clicked away from the cursor, and the second click of a double click
@@ -337,29 +321,6 @@ function onWheel(event: {
     }, GESTURE_MS);
     (wheelTimer as { unref?: () => void }).unref?.();
   }
-}
-
-/**
- * One zoom step at a pointer inside a painting. The ticket under the pointer stays under
- * it: the pin is a fraction of the ticket's box, so it scales with the box, and a pointer
- * that is near no ticket falls back to keeping the pan relative to the spacing.
- *
- * `unpanned` is the same map at the new zoom with no pan of its own, which is the frame the
- * landing point is measured against. Both paintings arrive as values, so a check can make
- * this call with its own pair instead of reading the panel's state.
- */
-export function zoomAt(
-  painting: Painting,
-  unpanned: Painting,
-  pointer: { x: number; y: number },
-): { zoom: number; pan: Pan } {
-  const from = painting.options.zoom;
-  const to = unpanned.options.zoom;
-  const pin = pinAt(painting.hits, pointer.x, pointer.y);
-  const target = pin ? unpanned.hits.find((hit) => hit.id === pin.id) : undefined;
-  const offset = { x: painting.options.panX, y: painting.options.panY };
-  if (!pin || !target) return { zoom: to, pan: scalePan(offset, to / from) };
-  return { zoom: to, pan: panToPin(pin, target, pointer) };
 }
 
 /**

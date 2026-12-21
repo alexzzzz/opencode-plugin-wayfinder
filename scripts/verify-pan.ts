@@ -1,6 +1,6 @@
 /**
  * Checks the two things this change adds, without a TUI:
- * - panning moves the overview and is clamped instead of losing the graph;
+ * - panning moves the map and is clamped instead of losing the graph;
  * - the grab and drag maths behind the mouse handlers.
  */
 
@@ -48,9 +48,9 @@ check(`drag down by 2 gives pan.y 2 (got ${dragged.y})`, dragged.y === 2);
 const second = dragTo(beginGrab(dragged, 10, 10), 5, 12);
 check(`a second grab is relative to the current pan (got ${second.x},${second.y})`, second.x === 5 && second.y === 4);
 
-const detail = draw({ ...options, selected: "t5" });
-const detailPanned = draw({ ...options, selected: "t5", panX: 9 });
-check("detail responds to panning", detail !== detailPanned);
+const zoomedIn = draw({ ...options, selected: "t5" });
+const zoomedInPanned = draw({ ...options, selected: "t5", panX: 9 });
+check("the zoom-in box level responds to panning", zoomedIn !== zoomedInPanned);
 
 const boxed = draw({ ...options, selected: "t5", zoom: 2 });
 const boxedPanned = draw({ ...options, selected: "t5", zoom: 2, panX: 9 });
