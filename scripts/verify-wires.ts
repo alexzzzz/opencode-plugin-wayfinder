@@ -59,13 +59,11 @@ interface Merge {
 }
 
 /**
- * Cells two wires use in the same direction. On a boxed map every edge has its own port
- * cell and row, so any two distinct edges sharing a cell is a merge. A glyph has one port
- * cell per side: wires that leave the same ticket or enter the same ticket share that
- * ticket's port run to their own lanes by design, so on a glyph map only distinct wires
- * that share no ticket may never meet in a cell.
+ * Cells two wires use in the same direction. Every edge has its own port cell on both
+ * ends, so any two distinct edges sharing a cell in one direction is a merge. The check
+ * reads the router's `cellsOf` trace and applies no exceptions of its own.
  */
-function mergedCells(edges: LayoutEdge[], glyph: boolean): Merge[] {
+function mergedCells(edges: LayoutEdge[]): Merge[] {
   const owners = new Map<string, string[]>();
   for (const edge of edges) {
     const key = `${edge.from}>${edge.to}`;
@@ -80,33 +78,20 @@ function mergedCells(edges: LayoutEdge[], glyph: boolean): Merge[] {
   const merged: Merge[] = [];
   for (const [owner, raw] of owners) {
     const keys = [...new Set(raw)];
-    if (keys.length < 2) continue;
-    if (!glyph) {
-      merged.push({ owner, keys });
-      continue;
-    }
-    const ends = keys.map((key) => key.split(">"));
-    const badPair = ends.some((a, i) => ends.some((b, j) => j > i && a[0] !== b[0] && a[1] !== b[1]));
-    if (badPair) merged.push({ owner, keys });
+    if (keys.length >= 2) merged.push({ owner, keys });
   }
   return merged;
 }
 
 /** Re-deriving the overlap detector on known wires proves it can fail, not just pass. */
-const horizontalOverlap = mergedCells(
-  [
-    { from: "a", to: "b", points: [{ x: 0, y: 0 }, { x: 2, y: 0 }] },
-    { from: "c", to: "d", points: [{ x: 1, y: 0 }, { x: 3, y: 0 }] },
-  ],
-  false,
-);
-const crossing = mergedCells(
-  [
-    { from: "a", to: "b", points: [{ x: 0, y: 0 }, { x: 2, y: 0 }] },
-    { from: "c", to: "d", points: [{ x: 2, y: 0 }, { x: 2, y: 3 }] },
-  ],
-  false,
-);
+const horizontalOverlap = mergedCells([
+  { from: "a", to: "b", points: [{ x: 0, y: 0 }, { x: 2, y: 0 }] },
+  { from: "c", to: "d", points: [{ x: 1, y: 0 }, { x: 3, y: 0 }] },
+]);
+const crossing = mergedCells([
+  { from: "a", to: "b", points: [{ x: 0, y: 0 }, { x: 2, y: 0 }] },
+  { from: "c", to: "d", points: [{ x: 2, y: 0 }, { x: 2, y: 3 }] },
+]);
 check("the merge check flags a shared direction and allows a crossing", horizontalOverlap.length > 0 && crossing.length === 0);
 
 /** One joined path: every consecutive pair of points is on one row or one column. */
@@ -167,8 +152,7 @@ for (const [width, height] of sizes) {
   for (const zoom of zooms) {
     const options = { width, height, title: "wire check", selected: "gh:103", zoom };
     const layout = paintMap(graph, options).layout;
-    const glyph = zoom < 1;
-    const merged = mergedCells(layout.edges, glyph);
+    const merged = mergedCells(layout.edges);
     const broken = brokenPaths(layout.edges);
     check(
       `${width}x${height}@${zoom}x: a wire never runs along another wire (${where(merged) || "none"})`,
@@ -181,7 +165,7 @@ for (const [width, height] of sizes) {
 
 // The audit's glyph reproduction: the map and six tickets whose dependencies share rows
 // once the router stops keeping cells at the mark level. At 0.5x and 0.75x every pair of
-// distinct wires that does not share a ticket must stay apart, and each wire is one piece.
+// distinct wires stays apart, and each wire is one piece.
 const glyphRepro: Ticket[] = [
   { id: "gh:1", title: "The map", type: "map", status: "open", blockedBy: [] },
   ticket("gh:100", "Graph focus drag box zoom", "task"),
@@ -193,10 +177,10 @@ const glyphRepro: Ticket[] = [
 ];
 for (const zoom of [0.5, 0.75]) {
   const layout = paintMap(glyphRepro, { width: 80, height: 30, title: "The map", selected: "gh:100", zoom }).layout;
-  const merged = mergedCells(layout.edges, true);
+  const merged = mergedCells(layout.edges);
   const broken = brokenPaths(layout.edges);
   check(
-    `glyph audit map ${zoom}x: no unrelated wires share a cell (${where(merged) || "none"})`,
+    `glyph audit map ${zoom}x: no two wires share a cell (${where(merged) || "none"})`,
     merged.length === 0,
   );
   check(
@@ -233,7 +217,7 @@ for (const [label, shape, selected] of [
   const problems: string[] = [];
   for (const zoom of [1, 1.5, 2, 3]) {
     const layout = paintMap(shape, { width: 80, height: 30, title: "The map", selected, zoom }).layout;
-    const merged = mergedCells(layout.edges, false);
+    const merged = mergedCells(layout.edges);
     if (merged.length) problems.push(`${zoom}x ${where(merged)}`);
   }
   check(`boxed audit reproduction (${label}): no two wires share a cell (${problems.slice(0, 2).join("; ") || "none"})`, problems.length === 0);
@@ -318,7 +302,7 @@ for (const shape of ["hub", "wide fan", "shared blockers", "skipped columns", "c
           selected: map[1 + (index % (map.length - 1))]!.id,
           zoom,
         }).layout;
-        const merged = mergedCells(layout.edges, zoom < 1);
+        const merged = mergedCells(layout.edges);
         const broken = brokenPaths(layout.edges);
         if (merged.length || broken.length) {
           variedFailures.push(`${shape}#${index} ${width}x${height}@${zoom}x: ${where(merged) || broken.slice(0, 2).join(", ")}`);

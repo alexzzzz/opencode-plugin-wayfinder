@@ -34,6 +34,10 @@ check(
   displayWidth(COMBINING) === 1 && graphemes(COMBINING).length === 1 && graphemes(COMBINING)[0] === COMBINING && clusterWidth(COMBINING) === 1,
 );
 check("mixed text sums display columns", displayWidth(`a中b🚀${COMBINING}`) === 7);
+check(
+  "ambiguous-width and presentation symbols use the runtime terminal width",
+  displayWidth("©") === 1 && displayWidth("©™⚠☀↔☺") === 6 && displayWidth("⚠️") === 2 && displayWidth("⚠\uFE0E") === 1,
+);
 
 // Clipping and wrapping measure display columns and never split a cluster.
 const clippedCjk = clip("中文字符", 5);
@@ -87,26 +91,27 @@ const tickets: Ticket[] = [
   { id: "gh:4", title: "Fix 🐛 bug in 📐 layout", type: "task", status: "open", blockedBy: ["gh:2"] },
   { id: "gh:5", title: `Family ${FAMILY} and cafe${COMBINING} ${FLAG}`, type: "research", status: "open", blockedBy: ["gh:3"] },
 ];
+const sourceWarnings = ["宽字符警告 ⚠️ 这是一条很长的警告，用来检查截断和面板宽度对齐是否正确"];
 const root: Ticket = {
   id: "gh:100",
   title: mapTitle,
   type: "map",
   status: "open",
   blockedBy: [],
-  warnings: ["宽字符警告 ⚠️ 这是一条很长的警告，用来检查截断和面板宽度对齐是否正确"],
 };
 const graph = [root, ...tickets];
 const titleOf = new Map(graph.map((ticket) => [ticket.id, ticket.title]));
 
 const views = [
-  { width: 240, height: 60, title: mapTitle, selected: "gh:1", zoom: 2 },
-  { width: 160, height: 50, title: mapTitle, selected: "gh:4", zoom: 1 },
+  { width: 240, height: 60, title: mapTitle, selected: "gh:1", zoom: 2, warnings: sourceWarnings },
+  { width: 160, height: 50, title: mapTitle, selected: "gh:4", zoom: 1, warnings: sourceWarnings },
   {
     width: 80,
     height: 30,
     title: "超长标题 🚀 用于截断的宽字符文本 中文标题测试 再来一段更长的中文标题用于截断",
     selected: "gh:1",
     zoom: 1.5,
+    warnings: sourceWarnings,
   },
 ] as const;
 
@@ -172,7 +177,7 @@ for (const view of views) {
   }
 
   // The warning row is a clipped text line too.
-  if (painted.layout.warnings.length) {
+  if (painted.options.warnings.length) {
     const warningRow = painted.rows[view.height - 2] ?? "";
     if (!warningRow.trimStart().startsWith("!")) {
       rowProblems.push(`${label} warning row is missing (got "${warningRow}")`);

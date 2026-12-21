@@ -27,10 +27,8 @@ export function nextSnapshot(previous: Snapshot, result: RefreshResult): Snapsho
 
 /**
  * The ticket a freshly opened panel selects: the first frontier ticket, or the first
- * ticket when nothing is ready. The previous visit's selection is ignored even when that
- * ticket still exists in the refreshed graph.
+ * ticket when nothing is ready.
  */
-export function openPanelSelection(previous: string | undefined, tickets: Ticket[]): string | undefined {
-  void previous;
+export function openPanelSelection(tickets: Ticket[]): string | undefined {
   return [...frontierOf(tickets)][0] ?? tickets[0]?.id;
 }

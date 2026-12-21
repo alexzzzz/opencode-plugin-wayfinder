@@ -54,7 +54,6 @@ if (!card) {
 }
 check("the panel fixture has a legend card", card !== undefined);
 
-const inCard = (x: number, y: number) => x >= card.x && x < card.x + card.width && y >= card.y && y < card.y + card.height;
 const hidden: Array<{ x: number; y: number }> = [];
 const quiet: Array<{ x: number; y: number }> = [];
 for (let y = card.y; y < card.y + card.height; y++) {
@@ -84,7 +83,7 @@ const visible = painting.hits
       Array.from({ length: hit.w }, (_, column) => ({ id: hit.id, x: hit.x + column, y: hit.y + row })),
     ).flat(),
   )
-  .find((cell) => cell.x >= 0 && cell.y >= 0 && cell.x < view.width && cell.y < view.height && !inCard(cell.x, cell.y));
+  .find((cell) => cell.x >= 0 && cell.y >= 0 && cell.x < view.width && cell.y < view.height && !inLegend(painting, cell.x, cell.y));
 check(
   `a cell outside the legend still resolves to its ticket (${visible ? ticketAt(painting, visible.x, visible.y) : "none"})`,
   visible !== undefined && !inLegend(painting, visible.x, visible.y) && ticketAt(painting, visible.x, visible.y) === visible.id,
@@ -144,11 +143,19 @@ check(
   firstFailure.graph === undefined && firstFailure.error === "offline",
 );
 const errorView = { width: 80, height: 30, title: firstGraph.title, selected: "gh:103", zoom: 1 };
-const failingPainting = paintMap(failed.graph!.tickets, { ...errorView, error: failed.error });
+const failingPainting = paintMap(failed.graph!.tickets, {
+  ...errorView,
+  error: failed.error,
+  warnings: ["a source warning"],
+});
 const errorRow = failingPainting.rows[errorView.height - 2] ?? "";
 check(
   `a failed refresh keeps the map painted and shows the error in the warning row (got "${errorRow.trim()}")`,
   failingPainting.rows.join("\n").includes("#103") && errorRow.includes("gh: network down"),
+);
+check(
+  `a failed refresh keeps source warnings beside the error (got "${errorRow.trim()}")`,
+  errorRow.includes("gh: network down") && errorRow.includes("a source warning"),
 );
 const refreshedGraph = graphOf([...graph]);
 const recovered = nextSnapshot(failed, { graph: refreshedGraph });
@@ -170,19 +177,19 @@ const selectionTickets: Ticket[] = [
   { id: "t2", title: "Ready", type: "task", status: "open", blockedBy: [] },
   { id: "t3", title: "Blocked", type: "task", status: "open", blockedBy: ["t2"] },
 ];
-const reopened = openPanelSelection("t3", selectionTickets);
+const reopened = openPanelSelection(selectionTickets);
 check(
   `reopening seeds the first frontier ticket while the old choice still exists (got ${reopened ?? "none"})`,
   reopened === "t2" && selectionTickets.some((entry) => entry.id === "t3"),
 );
 check(
   "a first open with no previous selection also starts on the frontier",
-  openPanelSelection(undefined, selectionTickets) === "t2",
+  openPanelSelection(selectionTickets) === "t2",
 );
-check("an empty map opens with no selection", openPanelSelection("t3", []) === undefined);
+check("an empty map opens with no selection", openPanelSelection([]) === undefined);
 check(
   "an open map with no frontier falls back to its first ticket",
-  openPanelSelection(undefined, [{ id: "t1", title: "Map", type: "map", status: "open", blockedBy: [] }]) === "t1",
+  openPanelSelection([{ id: "t1", title: "Map", type: "map", status: "open", blockedBy: [] }]) === "t1",
 );
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);

@@ -183,8 +183,8 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
   }
 
   // The map is the root of the graph: it is the map card above the tickets and the only
-  // card of its kind. Source warnings ride on its ticket so the layout and the frame show
-  // them; the graph keeps the same full list for diagnostics.
+  // card of its kind. Source warnings stay on the graph and reach the painting as view
+  // input, separate from the ticket list.
   const mapOutcome = outcomeOf(issue);
   tickets.unshift({
     id: `gh:${issue.number}`,
@@ -194,7 +194,6 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
     ...(mapOutcome ? { outcome: mapOutcome } : {}),
     blockedBy: [],
     url: issue.url,
-    warnings,
   });
 
   return {

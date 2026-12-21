@@ -129,9 +129,9 @@ async function refresh(): Promise<void> {
       const exists = chosen !== undefined && graph.tickets.some((ticket) => ticket.id === chosen);
       if (chosen !== undefined && !exists) {
         picked = false;
-        setSelected(openPanelSelection(chosen, graph.tickets));
+        setSelected(openPanelSelection(graph.tickets));
       } else if (!picked) {
-        setSelected(openPanelSelection(chosen, graph.tickets));
+        setSelected(openPanelSelection(graph.tickets));
       }
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause);
@@ -175,6 +175,7 @@ function mapOptions(): ResolvedView | undefined {
     panY: pan().y,
     zoom: zoom(),
     error: state.error ?? "",
+    warnings: graph.warnings,
   });
 }
 
@@ -433,6 +434,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
     panY: pan().y,
     zoom: zoom(),
     error: state.error ?? "",
+    warnings: graph.warnings,
   });
   const painting = paintingFor(options);
   return { cells: toCells(painting.cells, painting.roles), painting };
@@ -600,7 +602,7 @@ export default {
                 // A map that opens starts on the frontier: the selection a previous visit
                 // left, or cleared, is not a decision about this one.
                 picked = false;
-                setSelected(openPanelSelection(selected(), snapshot().graph?.tickets ?? []));
+                setSelected(openPanelSelection(snapshot().graph?.tickets ?? []));
                 cancelWheel();
                 wheelState = undefined;
                 const opened = ctx.ui.panel.open(NAME, { presentation: "fullscreen" });

@@ -76,6 +76,8 @@ check("a painting of another view is another painting", other !== painting && !s
 const cached = { painting, tickets: graph };
 check("a painting is reused for the view it was built for", canReuse(cached, graph, view));
 check("a painting is not reused for another view", !canReuse(cached, graph, { ...view, zoom: 1 }));
+check("a painting is not reused when its source warnings change", !canReuse(cached, graph, { ...view, warnings: ["a source warning"] }));
+check("a painting is reused for equal source warnings", canReuse(cached, graph, { ...view, warnings: [] }));
 check("a painting is not reused once the tickets changed", !canReuse(cached, [...graph], view));
 check("nothing is reused when nothing was painted", !canReuse(undefined, graph, view));
 
@@ -220,13 +222,13 @@ check(`the sweep covers a ticket hidden under the legend (${hiddenUnderLegend} c
 // area keeps that border painted, the header's cut marker agrees with the row the map
 // actually stops on, and the warning keeps its own row at height-2 beside the legend.
 const warnedGraph: Ticket[] = [
-  { id: "gh:200", title: "Map", type: "map", status: "open", blockedBy: [], warnings: ["a source warning"] },
+  { id: "gh:200", title: "Map", type: "map", status: "open", blockedBy: [] },
   ticket("gh:201", "Alpha", "task"),
   ticket("gh:202", "Beta", "task", ["gh:201"]),
   ticket("gh:203", "Gamma", "task", ["gh:202"]),
 ];
 const smallGraph: Ticket[] = [
-  { id: "gh:300", title: "Map", type: "map", status: "open", blockedBy: [], warnings: ["a source warning"] },
+  { id: "gh:300", title: "Map", type: "map", status: "open", blockedBy: [] },
   ticket("gh:301", "Solo", "task"),
 ];
 const frameHeights = [12, 13, 14, 16, 20, 26, 32];
@@ -245,19 +247,24 @@ const overlapsRect = (
 ) => box.x < rect.x + rect.width && box.x + box.w > rect.x && box.y < rect.y + rect.height && box.y + box.h > rect.y;
 
 for (const height of frameHeights) {
-  // The warning row is height-2 and the footer height-1, so the map keeps rows up to
-  // height-3; a mapArea that claims the warning row would let the blank row erase a box.
-  if (2 + mapArea(height) - 1 > height - 3) {
-    areaProblems.push(`${height}: mapArea ${mapArea(height)} reaches row ${2 + mapArea(height) - 1}, warning row is ${height - 2}`);
-  }
+  let areaChecked = false;
   for (const [name, graph] of [["warned", warnedGraph], ["small", smallGraph]] as const) {
-    const options = { width: 80, height, title: "area check", selected: graph[1]!.id, zoom: 1 };
+    const options = { width: 80, height, title: "area check", selected: graph[1]!.id, zoom: 1, warnings: ["a source warning"] };
     const painted = paintMap(graph, options);
     const label = `${name} 80x${height}`;
+    // The painting reports the rows the map owns; they must match mapArea and stop above
+    // the warning row (height-2), so the blank row there cannot erase a box border.
+    if (!areaChecked) {
+      areaChecked = true;
+      const mapBottom = 2 + painted.area - 1;
+      if (painted.area !== mapArea(height) || mapBottom >= height - 2) {
+        areaProblems.push(`${height}: painting area ${painted.area} reaches row ${mapBottom}, warning row is ${height - 2}`);
+      }
+    }
     const cells = painted.cells;
     const card = painted.legend;
     const cellAt = (x: number, y: number) => cells[y]?.[x] ?? " ";
-    const bottom = height - 3;
+    const bottom = 2 + painted.area - 1;
     const layoutBottom = painted.dy + painted.layout.height - 1;
     const continues = layoutBottom > bottom;
     const header = painted.rows[0] ?? "";
@@ -306,7 +313,7 @@ for (const height of frameHeights) {
   }
 }
 
-check(`the map area stops above the warning row (${areaProblems.slice(0, 2).join("; ") || "every height"})`, areaProblems.length === 0);
+check(`the painting area matches mapArea and stops above the warning row (${areaProblems.slice(0, 2).join("; ") || "every height"})`, areaProblems.length === 0);
 check(`the cut marker agrees with the map's bottom row (${markerProblems.slice(0, 2).join("; ") || "every height"})`, markerProblems.length === 0);
 check(
   `a box bottom in the map area keeps its border (${borderProblems.slice(0, 2).join("; ") || `${checkedBorders} borders, ${checkedFits} fitting views`})`,
