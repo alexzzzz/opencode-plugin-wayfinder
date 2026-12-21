@@ -361,7 +361,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     for (const [id, count] of counts) portRows.set(id, Math.max(1, count.in, count.out));
   }
 
-  const attempt = (extra: number[]): { layout: Layout; failed: number[] } => {
+  const attempt = (extra: number[]): { layout: Layout; failed: number[]; failedRoutes: string[] } => {
     const warnings = [...baseWarnings];
     const nodes: LayoutNode[] = [];
     // A box opens its border to a connector, so the edge lands on the frame cell and
@@ -585,6 +585,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       return columns;
     };
     const failedGaps = new Set<number>();
+    const failedRoutes = new Set<string>();
 
     /**
      * The router. One rule holds the map together: two wires never share a cell in the same
@@ -594,12 +595,23 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
      * because a crossing still reads as two wires meeting, which is the truth.
      */
     const occupancy = new Map<string, { h: boolean; v: boolean }>();
-    /** True when no cell of the path runs in a direction an earlier wire already uses. */
-    const free = (points: Point[]) => {
+    /** True when no cell of the path runs in a direction an earlier wire already uses, and
+     *  no horizontal run of the path merges into another wire's port run, which is drawn
+     *  later and would share the same cells. */
+    const free = (points: Point[], route?: Route) => {
       for (const [key, cell] of cellsOf(points)) {
         const taken = occupancy.get(key);
         if (!taken) continue;
         if ((cell.h && taken.h) || (cell.v && taken.v)) return false;
+      }
+      if (route === undefined) return true;
+      for (let i = 0; i + 1 < points.length; i++) {
+        const a = points[i]!;
+        const b = points[i + 1]!;
+        if (a.y !== b.y || a.x === b.x) continue;
+        const from = Math.min(a.x, b.x);
+        const to = Math.max(a.x, b.x);
+        if (reserved.some((run) => run.key !== route.key && run.y === a.y && run.from <= to && run.to >= from)) return false;
       }
       return true;
     };
@@ -668,15 +680,32 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       { x: entry, y: route.port.y },
       route.port,
     ];
+    // Leave through the wire's own lane instead of a spare column and come into the
+    // target's row through a spare on the other side: the exit row run stays inside the
+    // lane the wire owns, so an exit run starting at the same border cannot block it.
+    const laneDetour = (route: Route, lane: number, entry: number, row: number): Point[] => [
+      route.out,
+      { x: lane, y: route.out.y },
+      { x: lane, y: row },
+      { x: entry, y: row },
+      { x: entry, y: route.port.y },
+      route.port,
+    ];
     const bend = (route: Route, gap: number, lane: number): Point[] | undefined => {
       const columns = columnsFor(gap);
       const rows = rowsNear((route.out.y + route.port.y) / 2);
       for (const column of columns) {
         const shifted = [route.out, { x: column, y: route.out.y }, { x: column, y: route.port.y }, route.port];
-        if (free(shifted)) return shifted;
+        if (free(shifted, route)) return shifted;
         for (const row of rows) {
           const points = rowDetour(route, lane, column, row);
-          if (free(points)) return points;
+          if (free(points, route)) return points;
+        }
+      }
+      for (const entry of columns) {
+        for (const row of rows) {
+          const points = laneDetour(route, lane, entry, row);
+          if (free(points, route)) return points;
         }
       }
       for (const exit of columns) {
@@ -684,7 +713,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
           if (entry === exit) continue;
           for (const row of rows) {
             const points = around(route, exit, entry, row);
-            if (free(points)) return points;
+            if (free(points, route)) return points;
           }
         }
       }
@@ -700,7 +729,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
               { x: entry, y: route.port.y },
               route.port,
             ];
-            if (free(points)) return points;
+            if (free(points, route)) return points;
           }
         }
       }
@@ -722,11 +751,12 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
 
       if (span === 1) {
         const direct = [route.out, { x: lane, y: route.out.y }, { x: lane, y: route.port.y }, route.port];
-        let points = free(direct) ? direct : bend(route, gap, lane);
+        const points = free(direct, route) ? direct : bend(route, gap, lane);
         if (points === undefined) {
           // No spare column of this gap can take the bend: widen the gap and route again.
           failedGaps.add(gap);
-          points = direct;
+          failedRoutes.add(route.key);
+          continue;
         }
         claim(points);
         edges.push({ from: route.blocker.id, to: route.node.id, points });
@@ -739,6 +769,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       const points: Point[] = [route.out];
       let y = route.out.y;
       let lastX = route.out.x;
+      let routed = true;
       for (let i = 0; i < span - 1; i++) {
         const column = gap + 1 + i;
         const into = laneX(gap + i, laneOf.get(`${gap + i}|${route.key}`) ?? 0);
@@ -750,7 +781,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
           // A run another wire is going to draw on this row would merge with this one.
           if (reserved.some((run) => run.key !== route.key && run.y === candidate && run.from <= to && run.to >= from)) continue;
           const attempt = [...points, { x: into, y }, { x: into, y: candidate }, { x: outOf, y: candidate }];
-          if (free(attempt)) {
+          if (free(attempt, route)) {
             row = candidate;
             points.length = 0;
             points.push(...attempt);
@@ -762,7 +793,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
           let grownPoints: Point[] | undefined;
           while (grownRow < grownTo + MAX_GROWN_ROWS) {
             const attempt = [...points, { x: into, y }, { x: into, y: grownRow }, { x: outOf, y: grownRow }];
-            if (free(attempt)) {
+            if (free(attempt, route)) {
               grownPoints = attempt;
               break;
             }
@@ -774,16 +805,19 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
             points.length = 0;
             points.push(...grownPoints);
           } else {
+            // No free row at this width: widen the gaps on the way and route again.
             for (let g = gap; g < route.node.layer; g++) failedGaps.add(g);
-            row = grownTo++;
-            points.push({ x: into, y }, { x: into, y: row }, { x: outOf, y: row });
+            failedRoutes.add(route.key);
+            routed = false;
+            break;
           }
         }
         y = row;
         lastX = outOf;
       }
+      if (!routed) continue;
       let full: Point[] = [...points, { x: lastX, y: route.port.y }, route.port];
-      if (!free(full)) {
+      if (!free(full, route)) {
         // The final approach is part of the wire too: if another exit runs along the
         // target's row, the jump bends through a spare column of the last gap instead of
         // laying its tail on the same cells.
@@ -793,15 +827,16 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
         for (const column of columns) {
           if (column === lastX) continue;
           const candidate = [...points, { x: column, y }, { x: column, y: route.port.y }, route.port];
-          if (free(candidate)) {
+          if (free(candidate, route)) {
             alt = candidate;
             break;
           }
         }
         if (alt) full = alt;
         else {
-          warnings.push(`no clear approach for ${route.blocker.id} -> ${route.node.id}`);
           for (let g = gap; g < route.node.layer; g++) failedGaps.add(g);
+          failedRoutes.add(route.key);
+          continue;
         }
       }
       claim(full);
@@ -819,6 +854,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
         warnings,
       },
       failed: [...failedGaps],
+      failedRoutes: [...failedRoutes],
     };
   };
 
@@ -827,6 +863,11 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   for (let round = 0; result.failed.length && round < MAX_GAP_ROUNDS; round++) {
     for (const gap of result.failed) startingExtra[gap] = (startingExtra[gap] ?? 0) + 1;
     result = attempt(startingExtra);
+  }
+  if (result.failedRoutes.length) {
+    throw new Error(
+      `layout: could not route ${result.failedRoutes.join(", ")} after ${MAX_GAP_ROUNDS} gap widenings (gaps ${result.failed.join(", ")})`,
+    );
   }
   return result.layout;
 }

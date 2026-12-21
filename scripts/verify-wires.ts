@@ -223,6 +223,78 @@ for (const [label, shape, selected] of [
   check(`boxed audit reproduction (${label}): no two wires share a cell (${problems.slice(0, 2).join("; ") || "none"})`, problems.length === 0);
 }
 
+// Dense maps whose exits and entries share rows: row swaps force wires to bend through
+// spare lanes and rows, and gap widening has to hold them all without merging two runs.
+function denseGraph(seed: number, n: number, density: number): Ticket[] {
+  let state = seed;
+  const rnd = () => {
+    state = (state * 1103515245 + 12345) & 0x7fffffff;
+    return state / 0x7fffffff;
+  };
+  const types: TicketType[] = ["research", "prototype", "grilling", "task"];
+  const out: Ticket[] = [{ id: "gh:1", title: "The map", type: "map", status: "open", blockedBy: [] }];
+  for (let i = 0; i < n; i++) {
+    const blockedBy: string[] = [];
+    for (let j = 0; j < i; j++) {
+      if (rnd() < density) blockedBy.push(`gh:${100 + j}`);
+    }
+    out.push({
+      id: `gh:${100 + i}`,
+      title: `Ticket ${i} with a title`,
+      type: types[Math.floor(rnd() * types.length)]!,
+      status: "open",
+      blockedBy,
+    });
+  }
+  return out;
+}
+
+const dependencyCount = (map: Ticket[]) =>
+  map
+    .filter((entry) => entry.type !== "map")
+    .reduce((sum, entry) => sum + entry.blockedBy.filter((id) => map.some((other) => other.id === id)).length, 0);
+
+const denseProblems: string[] = [];
+for (const [label, seed, n, density, zoomsFor] of [
+  ["glyph dense map", 122, 28, 0.29, [0.5, 0.75]],
+  ["boxed dense map", 123, 29, 0.36, [1, 2]],
+  ["glyph dense map 2", 174, 30, 0.43, [0.5, 0.75]],
+] as const) {
+  const map = denseGraph(seed * 97, n, density);
+  for (const zoom of zoomsFor) {
+    const layout = paintMap(map, { width: 120, height: 40, title: "dense check", selected: "gh:100", zoom }).layout;
+    const merged = mergedCells(layout.edges);
+    const broken = brokenPaths(layout.edges);
+    if (merged.length || broken.length || layout.edges.length !== dependencyCount(map)) {
+      denseProblems.push(
+        `${label} ${zoom}x: ${merged.length ? where(merged) : broken.join(", ") || `${layout.edges.length}/${dependencyCount(map)} wires`}`,
+      );
+    }
+  }
+}
+check(
+  `dense maps route every wire as its own line (${denseProblems.slice(0, 2).join("; ") || "none"})`,
+  denseProblems.length === 0,
+);
+
+// The span-1 stress shape: twelve sources feed twelve dependents through one gap, so the
+// gap fills with row swaps and every bend has to be found within the widening rounds. The
+// older router gave up after twelve rounds and laid the blocked wire over another one.
+const spanTickets: Ticket[] = [];
+for (let i = 0; i < 12; i++) spanTickets.push(ticket(`a${i}`, `Source ${i}`, "task"));
+for (let j = 0; j < 12; j++) {
+  const blockedBy: string[] = [];
+  for (let i = 0; i < 12; i++) if (((i * 7 + j * 3 + i * j) % 10) / 10 < 0.5) blockedBy.push(`a${i}`);
+  spanTickets.push(ticket(`b${j}`, `Target ${j}`, "task", blockedBy));
+}
+const spanLayout = paintMap(spanTickets, { width: 120, height: 40, title: "span check", selected: "a0", zoom: 0.5 }).layout;
+const spanMerged = mergedCells(spanLayout.edges);
+const spanBroken = brokenPaths(spanLayout.edges);
+check(
+  `a dense span-1 map routes every wire after repeated gap widening (${where(spanMerged) || spanBroken.slice(0, 2).join(", ") || "none"})`,
+  spanMerged.length === 0 && spanBroken.length === 0 && spanLayout.edges.length === dependencyCount(spanTickets),
+);
+
 // Deterministic varied maps: named shapes covering a hub, a wide fan, shared blockers,
 // dependencies that skip columns and cycles, plus seeded variants, at every zoom.
 function variedGraph(shape: string, seed: number): Ticket[] {

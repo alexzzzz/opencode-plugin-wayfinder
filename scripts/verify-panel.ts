@@ -177,19 +177,19 @@ const selectionTickets: Ticket[] = [
   { id: "t2", title: "Ready", type: "task", status: "open", blockedBy: [] },
   { id: "t3", title: "Blocked", type: "task", status: "open", blockedBy: ["t2"] },
 ];
-const reopened = openPanelSelection(selectionTickets);
+const reopened = openPanelSelection("t3", selectionTickets);
 check(
   `reopening seeds the first frontier ticket while the old choice still exists (got ${reopened ?? "none"})`,
   reopened === "t2" && selectionTickets.some((entry) => entry.id === "t3"),
 );
 check(
   "a first open with no previous selection also starts on the frontier",
-  openPanelSelection(selectionTickets) === "t2",
+  openPanelSelection(undefined, selectionTickets) === "t2",
 );
-check("an empty map opens with no selection", openPanelSelection([]) === undefined);
+check("an empty map opens with no selection", openPanelSelection("t3", []) === undefined);
 check(
   "an open map with no frontier falls back to its first ticket",
-  openPanelSelection([{ id: "t1", title: "Map", type: "map", status: "open", blockedBy: [] }]) === "t1",
+  openPanelSelection(undefined, [{ id: "t1", title: "Map", type: "map", status: "open", blockedBy: [] }]) === "t1",
 );
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);

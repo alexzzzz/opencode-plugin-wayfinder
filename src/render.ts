@@ -27,7 +27,7 @@ import {
   type LayoutNode,
   type Ticket,
 } from "./layout.ts";
-import { clip, Frame, wrap, type Role } from "./grid.ts";
+import { clip, Frame, wrap, type Role, type Segment } from "./grid.ts";
 import { drawLegend, legendPlan, type LegendEntry, type Rect } from "./legend.ts";
 import { DEFAULT_ZOOM, formatZoom, isDefaultZoom, spaced } from "./zoom.ts";
 import { pinAt, type Pin, type Target } from "./cursor.ts";
@@ -362,19 +362,17 @@ function markRole(ticket: Ticket, frontier: Set<string>): Role {
   return frontier.has(ticket.id) ? "ready" : "blocked";
 }
 
-/** Far out: the ticket's mark and its number, one row. The mark keeps its state colour
- *  and the number takes the accent when the ticket is selected, so selection is visible
- *  without inventing a state. */
+/** Far out: the ticket's mark and its number on one row. A ticket with several ports is
+ *  tall enough for one wire per row, so the same label is painted on every port row: a
+ *  wire or arrowhead that lands beside a blank cell would look disconnected from its
+ *  ticket. The mark keeps its state colour and the number takes the accent when the ticket
+ *  is selected, so selection is visible without inventing a state. */
 function drawGlyph(frame: Frame, entry: Ticket, node: LayoutNode, frontier: Set<string>, selected: boolean) {
-  frame.runs(
-    node.x,
-    node.y,
-    [
-      [`${statusGlyph(entry, frontier)} `, markRole(entry, frontier)],
-      [shortId(entry.id), selected ? "selected" : "chrome"],
-    ],
-    node.w,
-  );
+  const parts: Segment[] = [
+    [`${statusGlyph(entry, frontier)} `, markRole(entry, frontier)],
+    [shortId(entry.id), selected ? "selected" : "chrome"],
+  ];
+  for (let y = node.y; y < node.y + node.h; y++) frame.runs(node.x, y, parts, node.w);
 }
 
 /**

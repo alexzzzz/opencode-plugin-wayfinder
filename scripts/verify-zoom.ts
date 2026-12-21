@@ -6,7 +6,7 @@
  * - the hits name the cells the map draws, and the pointer's ticket stays put.
  */
 
-import { frontierOf, layoutGraph, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
+import { frontierOf, layoutGraph, shortId, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
 import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
 import { scalePan } from "../src/pan.ts";
 import { paintMap, type Painting, type ViewOptions } from "../src/render.ts";
@@ -77,6 +77,20 @@ check(
   glyphFrames.every((entry) =>
     entry.hits.every((hit) => /[●○◐✓✗]/.test(at(entry.frame, hit.x, hit.y))),
   ),
+);
+const blankGlyphRows: string[] = [];
+for (const { frame, hits } of glyphFrames) {
+  const rows = frame.split("\n");
+  for (const hit of hits) {
+    for (let y = hit.y; y < hit.y + hit.h; y++) {
+      const cells = rows[y]?.slice(hit.x, hit.x + hit.w) ?? "";
+      if (!cells.includes(shortId(hit.id)) || !/[●○◐✓✗◆] /.test(cells)) blankGlyphRows.push(`${hit.id}@${hit.x},${y}`);
+    }
+  }
+}
+check(
+  `every glyph port row shows the ticket label (${blankGlyphRows.slice(0, 3).join(", ") || "none"})`,
+  blankGlyphRows.length === 0,
 );
 check(
   "the glyph levels draw their arrows",

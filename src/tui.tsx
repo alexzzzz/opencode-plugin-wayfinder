@@ -129,9 +129,9 @@ async function refresh(): Promise<void> {
       const exists = chosen !== undefined && graph.tickets.some((ticket) => ticket.id === chosen);
       if (chosen !== undefined && !exists) {
         picked = false;
-        setSelected(openPanelSelection(graph.tickets));
+        setSelected(openPanelSelection(chosen, graph.tickets));
       } else if (!picked) {
-        setSelected(openPanelSelection(graph.tickets));
+        setSelected(openPanelSelection(chosen, graph.tickets));
       }
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause);
@@ -600,9 +600,10 @@ export default {
                 setPan(NO_PAN);
                 setZoom(DEFAULT_ZOOM);
                 // A map that opens starts on the frontier: the selection a previous visit
-                // left, or cleared, is not a decision about this one.
+                // left, or cleared, is not a decision about this one, so the signal is
+                // cleared before the refresh seeds the new frontier.
                 picked = false;
-                setSelected(openPanelSelection(snapshot().graph?.tickets ?? []));
+                setSelected(undefined);
                 cancelWheel();
                 wheelState = undefined;
                 const opened = ctx.ui.panel.open(NAME, { presentation: "fullscreen" });

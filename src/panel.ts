@@ -27,8 +27,11 @@ export function nextSnapshot(previous: Snapshot, result: RefreshResult): Snapsho
 
 /**
  * The ticket a freshly opened panel selects: the first frontier ticket, or the first
- * ticket when nothing is ready.
+ * ticket when nothing is ready. Reopening discards the previous visit's choice even when
+ * that ticket still exists in the new map: `previous` is the reset transition's input,
+ * and the frontier is returned in its place.
  */
-export function openPanelSelection(tickets: Ticket[]): string | undefined {
+export function openPanelSelection(previous: string | undefined, tickets: Ticket[]): string | undefined {
+  void previous;
   return [...frontierOf(tickets)][0] ?? tickets[0]?.id;
 }
