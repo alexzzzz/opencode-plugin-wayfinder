@@ -116,7 +116,8 @@ start screen it says so instead of opening.
 | `tab` | next ready ticket (the frontier) |
 | `enter` | open the selected issue in the browser |
 | `r` | refresh now |
-| `q` | close |
+| `q` | close the panel |
+| `escape` | close the panel |
 
 While the panel is open it owns the key layer, so these keys act on the map rather than the
 composer.
@@ -133,6 +134,21 @@ A closed ticket shows how it ended: GitHub's `stateReason` decides between a gre
 so work dropped for reasons GitHub never heard about still reads as dropped.
 
 Read-only: the panel never claims, closes or creates issues.
+
+## Checking the live GitHub source
+
+The automatic `bun run verify` suite runs offline against fixtures and never needs `gh` or the
+network. The live check is a manual smoke run against a real repository:
+
+```bash
+bun scripts/verify-source.ts [directory]
+```
+
+Run it from inside a clone that has a GitHub remote and an open issue labelled `wayfinder:map`,
+with `gh` installed and authenticated (`gh auth login`). The directory argument defaults to the
+current one. The script reads the live map over `gh` and prints its summary and the frames the
+panel would show. It stays outside `bun run verify` because it needs `gh`, the network and a real
+repository.
 
 ## Status
 

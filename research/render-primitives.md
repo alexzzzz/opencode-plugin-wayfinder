@@ -1,5 +1,10 @@
 # Terminal rendering primitives available to a TUI plugin
 
+> **Archive.** This note was written against `@opencode/plugin` 2.0.18, `@opentui/core` 0.5.12,
+> Bun 1.4.2 and opencode 2.2.0. Its API details describe those versions, not the current package:
+> consult the installed package types (for example `node_modules/@opentui/*` and
+> `node_modules/@opencode/plugin`) for the API of the version you have installed.
+
 Ticket: [#2](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/2). Answers what a TUI
 plugin can draw inside a `session.panel` claim with `@opentui/core` through Solid JSX, and what
 that allows for a 40-node dependency graph.
