@@ -87,12 +87,20 @@ both light and dark mode.
 
 ## Install
 
+The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`. Install it by name:
+
+```bash
+opencode plugin add @alexzzzz/opencode-wayfinder-plugin
+```
+
+Or build a local checkout:
+
 ```bash
 bun install
 bun run build
 ```
 
-Then add the repository to `plugins` in `~/.config/opencode/cli.json`:
+Then add the checkout to `plugins` in `~/.config/opencode/cli.json`:
 
 ```json
 "plugins": ["file:///G:/repos/opencode-plugins/opencode-wayfinder-plugin"]
@@ -148,6 +156,6 @@ the id and the type and whose body wraps the name. Every box on a map has the sa
 so two maps read the same way; the width comes from the top border, from two lines of an average name
 and from the zoom, never from a particular name, and a longer name makes its own box taller. A map
 larger than the window pans, with the header marking the sides where it continues. Not built yet: the
-local `.wayfinder/` markdown source and npm publishing.
+local `.wayfinder/` markdown source.
 
 Set `WAYFINDER_DEBUG=1` to append panel events to `temp/wayfinder.log`.
