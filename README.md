@@ -87,20 +87,12 @@ both light and dark mode.
 
 ## Install
 
-The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`. Install it by name:
-
-```bash
-opencode plugin add @alexzzzz/opencode-wayfinder-plugin
-```
-
-Or build a local checkout:
-
 ```bash
 bun install
 bun run build
 ```
 
-Then add the checkout to `plugins` in `~/.config/opencode/cli.json`:
+Then add the repository to `plugins` in `~/.config/opencode/cli.json`:
 
 ```json
 "plugins": ["file:///G:/repos/opencode-plugins/opencode-wayfinder-plugin"]
