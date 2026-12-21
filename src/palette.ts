@@ -8,7 +8,7 @@
  */
 
 import type { RGBA } from "@opentui/core";
-import type { Role } from "./render.ts";
+import type { Role } from "./grid.ts";
 
 type Scale = Readonly<Partial<Record<number, RGBA>>>;
 

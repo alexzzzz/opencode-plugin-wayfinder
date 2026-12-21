@@ -51,11 +51,11 @@ along bends over a free row instead, and a map with no free row grows one rather
 merge: two wires in one cell draw as a single line, and that line claims a dependency nobody wrote.
 Wires still cross, because a crossing shows two wires meeting in one cell and that is the truth.
 
-The narrowest box already holds an average name of the map in two lines, and each zoom step adds six
-columns on top of that: the wheel is the only thing that changes a box's width, and a name never
-does. The gaps are travel and are sized one by one: a gap is as wide as the wires that cross it, so a
-column that unblocks one ticket sits closer to its neighbour than a column that unblocks six, and the
-columns keep their order and their edges.
+The narrowest box already holds an average name of the map in two lines, and each unit of zoom above
+1x adds six columns on top of that: the wheel is the only thing that changes a box's width, and a name
+never does. The gaps are travel and are sized one by one: a gap is as wide as the wires that cross it,
+so a column that unblocks one ticket sits closer to its neighbour than a column that unblocks six, and
+the columns keep their order and their edges.
 
 ## Colour
 

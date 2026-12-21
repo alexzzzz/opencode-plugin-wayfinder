@@ -7,7 +7,7 @@
  * - the guard refuses a chosen target that is still present in the registry.
  */
 
-import { assertUnpublished, selectVersion } from "./version-selection.mjs";
+import { assertBumpKind, assertUnpublished, selectVersion } from "./version-selection.mjs";
 
 let failures = 0;
 const check = (label: string, ok: boolean) => {
@@ -75,6 +75,11 @@ const badBump = throws(() => selectVersion("1.2.3", "huge", []));
 check(
   `an unknown bump kind is rejected (${badBump?.message ?? "no error"})`,
   badBump instanceof Error && /bump kind/u.test(badBump.message),
+);
+const badBumpGuard = throws(() => assertBumpKind("huge"));
+check(
+  `the publishing script's bump guard rejects an unknown kind (${badBumpGuard?.message ?? "no error"})`,
+  badBumpGuard instanceof Error && /bump kind/u.test(badBumpGuard.message),
 );
 const badKindPublished = throws(() => selectVersion("1.2.3", "huge", ["1.2.3"]));
 check(

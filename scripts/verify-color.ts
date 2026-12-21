@@ -8,7 +8,8 @@
  */
 
 import type { RGBA } from "@opentui/core";
-import { ROLES, paintMap, renderMap, type Role } from "../src/render.ts";
+import { ROLES, type Role } from "../src/grid.ts";
+import { paintMap, renderMap } from "../src/render.ts";
 import { palette, type ThemeColors } from "../src/palette.ts";
 import type { Ticket } from "../src/layout.ts";
 

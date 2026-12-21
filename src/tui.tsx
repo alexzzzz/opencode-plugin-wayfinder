@@ -34,7 +34,7 @@ import { paintCells } from "./paint.ts";
 import { loadGithubMap } from "./source/github.ts";
 import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
 import { compensation, zoomAt } from "./view.ts";
-import { clusterWidth, graphemes } from "./width.ts";
+import { Frame, type Role } from "./grid.ts";
 
 const NAME = "wayfinder";
 const ID = "wayfinder.tui";
@@ -397,25 +397,22 @@ function handleKey(event: KeyEvent) {
 
 function buildFrame(width: number, height: number): { cells: Cell[][]; painting?: Painting } {
   const theme = context!.theme;
-  const blank = (): Cell[][] =>
-    Array.from({ length: height }, () =>
-      Array.from({ length: width }, () => ({ ch: " ", fg: theme.text.muted, bg: theme.background.base })),
+  const color = palette(theme);
+  const toCells = (chars: readonly (readonly string[])[], roles: readonly (readonly Role[])[]): Cell[][] =>
+    Array.from({ length: height }, (_, row) =>
+      Array.from({ length: width }, (_, column) => ({
+        ch: chars[row]?.[column] ?? " ",
+        fg: color[roles[row]?.[column] ?? "chrome"],
+        bg: theme.background.base,
+      })),
     );
 
   const graph = snapshot().graph;
   if (!graph) {
-    const cells = blank();
+    const frame = new Frame(width, height);
     const line = snapshot().error ? `map error: ${snapshot().error}` : "loading the map…";
-    let column = 0;
-    for (const cluster of graphemes(line)) {
-      const span = clusterWidth(cluster);
-      if (span === 0) continue;
-      if (column + span > width) break;
-      cells[1]![column] = { ch: cluster, fg: theme.text.muted, bg: theme.background.base };
-      if (span === 2) cells[1]![column + 1] = { ch: "", fg: theme.text.muted, bg: theme.background.base };
-      column += span;
-    }
-    return { cells };
+    frame.text(0, 1, line, width, "chrome");
+    return { cells: toCells(frame.cells, frame.roles) };
   }
 
   const options = viewOptions({
@@ -428,15 +425,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
     zoom: zoom(),
   });
   const painting = paintingFor(options);
-  const color = palette(theme);
-  const cells = Array.from({ length: height }, (_, row) =>
-    Array.from({ length: width }, (_, column) => ({
-      ch: painting.cells[row]?.[column] ?? " ",
-      fg: color[painting.roles[row]?.[column] ?? "chrome"],
-      bg: theme.background.base,
-    })),
-  );
-  return { cells, painting };
+  return { cells: toCells(painting.cells, painting.roles), painting };
 }
 
 function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }) {
