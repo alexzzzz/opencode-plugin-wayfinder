@@ -7,9 +7,9 @@
  * pair instead of reading the panel's state.
  */
 
-import { pinAt, panToPin } from "./cursor.ts";
+import { panToPin } from "./cursor.ts";
 import { scalePan, type Pan } from "./pan.ts";
-import type { Painting } from "./render.ts";
+import { inLegend, pinInPainting, type Painting } from "./render.ts";
 
 /**
  * The pan that keeps a block under the pointer when the selection changes: `painting` is
@@ -42,9 +42,12 @@ export function zoomAt(
 ): { zoom: number; pan: Pan } {
   const from = painting.options.zoom;
   const to = unpanned.options.zoom;
-  const pin = pinAt(painting.hits, pointer.x, pointer.y);
-  const target = pin ? unpanned.hits.find((hit) => hit.id === pin.id) : undefined;
   const offset = { x: painting.options.panX, y: painting.options.panY };
+  // The legend card is chrome, not a map cell: a wheel over it neither zooms nor anchors
+  // on the ticket hidden underneath.
+  if (inLegend(painting, pointer.x, pointer.y)) return { zoom: from, pan: offset };
+  const pin = pinInPainting(painting, pointer.x, pointer.y);
+  const target = pin ? unpanned.hits.find((hit) => hit.id === pin.id) : undefined;
   if (!pin || !target) return { zoom: to, pan: scalePan(offset, to / from) };
   return { zoom: to, pan: panToPin(pin, target, pointer) };
 }
