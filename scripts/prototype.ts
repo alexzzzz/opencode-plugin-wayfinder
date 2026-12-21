@@ -81,8 +81,7 @@ const title = "wayfinder map · @alexzzzz/opencode-wayfinder-plugin";
 
 // The map is a card above the columns, as in a real map.
 const root: Ticket = { id: "m001", title, type: "map", status: "open", blockedBy: [] };
-const rooted = tickets.map((ticket) => ({ ...ticket, parent: root.id }));
-const graph = [root, ...rooted];
+const graph = [root, ...tickets];
 
 const frames: Array<[string, string]> = [
   ["glyphs · panel 80x30 · 0.5x", renderMap(graph, { width: 80, height: 30, title, selected, zoom: 0.5 })],

@@ -91,10 +91,6 @@ export type Role = (typeof ROLES)[number];
 /** A run of text that shares one role. */
 export type Segment = readonly [text: string, role: Role];
 
-function measure(parts: readonly Segment[]): number {
-  return parts.reduce((sum, [text]) => sum + text.length, 0);
-}
-
 export class Frame {
   readonly cells: string[][];
   /** What each cell means; the text view ignores it, the TUI paints from it. */
@@ -244,17 +240,6 @@ export class Frame {
   blankRow(y: number) {
     if (y < 0 || y >= this.height) return;
     for (let x = 0; x < this.width; x++) this.put(x, y, ' ');
-  }
-
-  /** Copies another frame in at an offset, clipping at the edges. */
-  blit(source: Frame, dx: number, dy: number) {
-    for (let y = 0; y < source.height; y++) {
-      for (let x = 0; x < source.width; x++) {
-        const ch = source.cells[y]?.[x];
-        const role = source.roles[y]?.[x];
-        if (ch !== undefined) this.put(dx + x, dy + y, ch, role);
-      }
-    }
   }
 
   /** The frame as lines of text, trailing blanks trimmed. */

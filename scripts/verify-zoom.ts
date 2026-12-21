@@ -48,7 +48,6 @@ check(`spacing scales and keeps a floor (got ${spaced(10, 2)}, ${spaced(1, 0.5, 
 const selected = [...frontierOf(tickets)][0] ?? "t1";
 const options = { width: 160, height: 30, title: "zoom check", selected };
 
-const glyphs = (frame: string) => (frame.match(/[●○◐✓✗]/g) ?? []).length;
 /** Rows between the header and the two chrome lines, where the map lives. */
 const mapRows = (frame: string) => frame.split("\n").slice(2, -2);
 const at = (frame: string, x: number, y: number) => frame.split("\n")[y]?.[x] ?? " ";
@@ -327,7 +326,7 @@ check(
 // The map is the single root: one ◆ above the map rows, every ticket to its right.
 const rooted: Ticket[] = [
   { id: "gh:1", title: "Map", type: "map", status: "open", blockedBy: [] },
-  ...tickets.map((ticket) => ({ ...ticket, parent: "gh:1" })),
+  ...tickets,
 ];
 const roots = (frame: string) => (mapRows(frame).join("").match(/◆/g) ?? []).length;
 const rootedPainting = paintMap(rooted, options);

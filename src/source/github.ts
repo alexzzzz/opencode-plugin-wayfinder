@@ -165,9 +165,6 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
       warnings.push(`#${node.number} has no wayfinder:<type> label`);
       continue;
     }
-    if (node.state === "OPEN" && node.assignees.nodes.length === 0 && node.blockedBy.nodes.length === 0) {
-      // frontier, nothing to note
-    }
     const outcome = outcomeOf(node, labels);
     tickets.push({
       id: `gh:${node.number}`,
@@ -177,14 +174,13 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
       ...(outcome ? { outcome } : {}),
       ...(node.assignees.nodes[0]?.login ? { assignee: node.assignees.nodes[0]!.login } : {}),
       blockedBy: node.blockedBy.nodes.map((blocker) => `gh:${blocker.number}`),
-      parent: `gh:${issue.number}`,
       url: node.url,
     });
   }
 
-  // The map is the root of the graph: every ticket hangs off it, and it is the only
-  // node without a parent. Source warnings ride on its ticket so the layout and the
-  // frame show them; the graph keeps the same full list for diagnostics.
+  // The map is the root of the graph: it is the map card above the tickets and the only
+  // card of its kind. Source warnings ride on its ticket so the layout and the frame show
+  // them; the graph keeps the same full list for diagnostics.
   const mapOutcome = outcomeOf(issue);
   tickets.unshift({
     id: `gh:${issue.number}`,
@@ -205,7 +201,6 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
     decisions: bullets(sections.get("decisions so far")),
     fog: bullets(sections.get("not yet specified")),
     outOfScope: bullets(sections.get("out of scope")),
-    origin: "github",
     url: issue.url,
     tickets,
     warnings,
