@@ -13,16 +13,17 @@ import type { Ticket, TicketType } from "../layout.ts";
 
 const TYPES: TicketType[] = ["research", "prototype", "grilling", "task"];
 
-const GRAPHQL = `query($owner:String!,$repo:String!,$n:Int!){
+export const GRAPHQL = `query($owner:String!,$repo:String!,$n:Int!){
   repository(owner:$owner,name:$repo){
     issue(number:$n){
       number title state stateReason url body
       subIssues(first:100){
+        totalCount
         nodes{
           number title state stateReason url
-          labels(first:20){nodes{name}}
-          assignees(first:5){nodes{login}}
-          blockedBy(first:30){nodes{number state}}
+          labels(first:20){totalCount nodes{name}}
+          assignees(first:5){totalCount nodes{login}}
+          blockedBy(first:30){totalCount nodes{number state}}
         }
       }
     }
@@ -91,9 +92,9 @@ export interface GithubIssueNode {
   /** How GitHub closed it: `NOT_PLANNED` is a ticket closed without the work. */
   stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   url: string;
-  labels: { nodes: Array<{ name: string }> };
-  assignees: { nodes: Array<{ login: string }> };
-  blockedBy: { nodes: Array<{ number: number; state: "OPEN" | "CLOSED" }> };
+  labels: { totalCount?: number; nodes: Array<{ name: string }> };
+  assignees: { totalCount?: number; nodes: Array<{ login: string }> };
+  blockedBy: { totalCount?: number; nodes: Array<{ number: number; state: "OPEN" | "CLOSED" }> };
 }
 
 export interface GithubMapIssue {
@@ -103,7 +104,7 @@ export interface GithubMapIssue {
   stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   url: string;
   body: string;
-  subIssues: { nodes: GithubIssueNode[] };
+  subIssues: { totalCount?: number; nodes: GithubIssueNode[] };
 }
 
 export interface GithubPayload {
@@ -123,6 +124,16 @@ function outcomeOf(node: { state: "OPEN" | "CLOSED"; stateReason?: string | null
 }
 
 /**
+ * Fewer nodes than the collection's totalCount means GitHub returned a truncated page.
+ * A payload without a total (older fixtures or partial responses) cannot tell, so it
+ * adds no warning.
+ */
+function truncationWarning(scope: string, collection: string, returned: number, total: number | undefined): string | undefined {
+  if (typeof total !== "number" || returned >= total) return undefined;
+  return `${scope} ${collection} truncated: ${returned} of ${total} returned`;
+}
+
+/**
  * Turns one decoded GraphQL response into the map graph. Pure: no `gh`, repository
  * or network, so fixtures can pin labels, outcomes, sections and warnings.
  */
@@ -135,7 +146,19 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
   const sections = parseSections(issue.body ?? "");
   const tickets: Ticket[] = [];
 
+  const subIssuesWarning = truncationWarning(`#${issue.number}`, "sub-issues", issue.subIssues.nodes.length, issue.subIssues.totalCount);
+  if (subIssuesWarning) warnings.push(subIssuesWarning);
+
   for (const node of issue.subIssues.nodes) {
+    for (const [collection, returned, total] of [
+      ["labels", node.labels.nodes.length, node.labels.totalCount],
+      ["assignees", node.assignees.nodes.length, node.assignees.totalCount],
+      ["blockers", node.blockedBy.nodes.length, node.blockedBy.totalCount],
+    ] as const) {
+      const warning = truncationWarning(`#${node.number}`, collection, returned, total);
+      if (warning) warnings.push(warning);
+    }
+
     const labels = node.labels.nodes.map((label) => label.name);
     const type = typeOf(labels);
     if (!type) {

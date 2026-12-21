@@ -12,9 +12,9 @@ levels. `notes/frames.txt` is the recorded picture, written by `bun run frames`;
 ## Publishing
 
 The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`. Run
-`bun run publish:registry` to publish it: `scripts/publish-registry.mjs` bumps the patch
-version when the current one is already published, runs `npm run check`, packs the
-tarball and uploads it over SSH to the registry host.
+`bun run publish:registry` to publish it: `scripts/publish-registry.mjs` picks the first
+version not already published, bumping by the requested kind (default patch), runs
+`npm run check`, packs the tarball and uploads it over SSH to the registry host.
 
 ## Agent skills
 
