@@ -10,6 +10,7 @@
 import { join } from "node:path";
 import type { MapGraph } from "../map.ts";
 import type { Ticket, TicketType } from "../layout.ts";
+import { cleanText } from "../width.ts";
 
 const TYPES: TicketType[] = ["research", "prototype", "grilling", "task"];
 
@@ -172,11 +173,11 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
     const outcome = outcomeOf(node, labels);
     tickets.push({
       id: `gh:${node.number}`,
-      title: node.title,
+      title: cleanText(node.title),
       type,
       status: node.state === "CLOSED" ? "closed" : "open",
       ...(outcome ? { outcome } : {}),
-      ...(node.assignees.nodes[0]?.login ? { assignee: node.assignees.nodes[0]!.login } : {}),
+      ...(node.assignees.nodes[0]?.login ? { assignee: cleanText(node.assignees.nodes[0]!.login) } : {}),
       blockedBy: node.blockedBy.nodes.map((blocker) => `gh:${blocker.number}`),
       url: node.url,
     });
@@ -188,7 +189,7 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
   const mapOutcome = outcomeOf(issue);
   tickets.unshift({
     id: `gh:${issue.number}`,
-    title: issue.title,
+    title: cleanText(issue.title),
     type: "map",
     status: issue.state === "CLOSED" ? "closed" : "open",
     ...(mapOutcome ? { outcome: mapOutcome } : {}),
@@ -198,7 +199,7 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
 
   return {
     id: `gh:${issue.number}`,
-    title: issue.title,
+    title: cleanText(issue.title),
     url: issue.url,
     tickets,
     warnings,
