@@ -17,7 +17,7 @@ Frames produced by the prototype are in [frames.txt](./frames.txt). Rebuild them
 | `src/paint.ts` | Host-agnostic panel paint: writes the cell grid to a paint sink as one whole grapheme cluster per non-continuation cell at its grid column, preserving each cell's colours. |
 | `src/legend.ts` | Legend card: plans its rows for the panel height and draws the key in the bottom-right corner. |
 | `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, one rectangle per ticket, the layout, its offset, and the view it was built for. |
-| `src/map.ts` | The map model (`MapGraph`), the map-body section parser (`parseSections`, `bullets`), and the ticket warning formatter (`ticketWarning`). |
+| `src/map.ts` | The map model (`MapGraph`) and the ticket warning formatter (`ticketWarning`). |
 | `src/source/github.ts` | GitHub source: `gh` discovery, one GraphQL request per refresh, the pure `parseGithubMap` payload parser, and type-label and collection-limit warnings. |
 | `src/view.ts` | Pure view maths: selection compensation and zooming around a pointer, with no Solid or plugin state. |
 | `src/cursor.ts` | Zoom-to-pointer pin maths: the ticket under the pointer and the screen cell to keep there. |
@@ -185,9 +185,6 @@ network or repository behind it, so fixture checks can pin what the parser does.
   guessed.
 - **Closure.** A closed ticket is done by default; GitHub's `stateReason: NOT_PLANNED` makes it
   dropped, and the `wayfinder:cancelled` label overrides the outcome to dropped.
-- **Map body.** `parseSections` and `bullets` in `src/map.ts` split the map issue body into its
-  `## Section` parts: destination, notes, decisions so far, fog (not yet specified) and out of
-  scope. They stay on the map graph; the frame does not draw them.
 - **Warnings.** The query asks for `totalCount` beside the nodes of sub-issues, labels, assignees
   and blockers. When the returned node count is smaller than `totalCount`, the parser adds a
   warning naming the issue and collection (for example `#12 labels truncated: 20 of 23 returned`).

@@ -124,11 +124,6 @@ check(`a wheel notch over the legend neither zooms nor anchors (${wheelLeaks.sli
 const graphOf = (tickets: Ticket[]): MapGraph => ({
   id: "gh:100",
   title: "panel check",
-  destination: "",
-  notes: "",
-  decisions: [],
-  fog: [],
-  outOfScope: [],
   tickets,
   warnings: [],
 });
