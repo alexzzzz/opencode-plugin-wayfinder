@@ -10,10 +10,19 @@
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+/** Terminal control characters that must never reach cells, rows or the host:
+ *  C0 controls, DEL, C1 controls and bidi embedding/override/isolate controls. */
+const CONTROL = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
+
+/** Drops terminal control characters from external text; normal Unicode is untouched. */
+export function cleanText(value: string): string {
+  return value.replace(CONTROL, "");
+}
+
 /** Splits text into grapheme clusters, the units a terminal paints as one glyph. */
 export function graphemes(value: string): string[] {
   const clusters: string[] = [];
-  for (const part of segmenter.segment(value)) clusters.push(part.segment);
+  for (const part of segmenter.segment(cleanText(value))) clusters.push(part.segment);
   return clusters;
 }
 
