@@ -402,5 +402,49 @@ check(
     bothWarnings.some((warning) => bothRow.row.includes(`! ${warning}`)),
 );
 
+// A long source warning shares the warning row with layout warnings and is clipped to the
+// room left of the legend card: the card's cells stay exactly as they were without it.
+const longWarning = "a source warning long enough to run under the legend card on the right";
+const warningTickets = (sourceWarnings: string[]): Ticket[] => [
+  { id: `gh:${MAP}`, title: "Audit fixes", type: "map", status: "open", blockedBy: [], warnings: sourceWarnings },
+  { id: "gh:701", title: "Warning row owner", type: "task", status: "open", blockedBy: ["gh:999"] },
+];
+const warningView = { width: 80, height: 30, title: "warning clipping", selected: "gh:701", zoom: 1 };
+const longPainting = paintMap(warningTickets([longWarning]), warningView);
+const plainPainting = paintMap(warningTickets([]), warningView);
+const warningCard = longPainting.legend;
+const warningRow = longPainting.rows[warningView.height - 2] ?? "";
+const layoutWarning = longPainting.layout.warnings.find((warning) => warning.includes('unknown blocker "gh:999"'));
+check(
+  `a source warning shares the warning row with layout warnings (got "${warningRow.trim()}")`,
+  longPainting.layout.warnings.includes(longWarning) &&
+    layoutWarning !== undefined &&
+    warningRow.trimStart().startsWith("! a source warning"),
+);
+const cardCovered: string[] = [];
+if (!warningCard) cardCovered.push("no legend card");
+else {
+  for (let y = warningCard.y; y < warningCard.y + warningCard.height; y++) {
+    for (let x = warningCard.x; x < warningCard.x + warningCard.width; x++) {
+      if (
+        longPainting.cells[y]?.[x] !== plainPainting.cells[y]?.[x] ||
+        longPainting.roles[y]?.[x] !== plainPainting.roles[y]?.[x]
+      ) {
+        cardCovered.push(`${x},${y}`);
+      }
+    }
+  }
+}
+check(
+  `a source warning never draws over the legend card (${cardCovered.slice(0, 3).join("; ") || "none"})`,
+  warningCard !== undefined && cardCovered.length === 0,
+);
+check(
+  `a long source warning is clipped away from the legend card (got "${warningRow.trim()}")`,
+  warningCard !== undefined &&
+    warningRow.slice(0, warningCard.x).includes("a source warning") &&
+    warningRow.slice(0, warningCard.x).includes("…"),
+);
+
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);
