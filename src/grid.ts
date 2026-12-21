@@ -5,6 +5,10 @@
  * the grid can be read and checked without a map.
  */
 
+import { clusterWidth, displayWidth, graphemes } from "./width.ts";
+
+export { clusterWidth, displayWidth, graphemes };
+
 const N = 1;
 const E = 2;
 const S = 4;
@@ -88,8 +92,54 @@ export class Frame {
     this.masks = Array.from({ length: height }, () => Array.from({ length: width }, () => 0));
   }
 
+  /**
+   * Blanks one cell and repairs the other half of any wide glyph it touched, so a
+   * continuation cell never outlives its head or the other way round.
+   */
+  private erase(x: number, y: number) {
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
+    const row = this.cells[y];
+    const current = row[x];
+    if (current === undefined) return;
+    if (current === "") {
+      const head = x > 0 ? row[x - 1] : undefined;
+      if (head !== undefined && head !== "" && clusterWidth(head) === 2) {
+        row[x - 1] = " ";
+        this.roles[y][x - 1] = "chrome";
+        this.masks[y][x - 1] = 0;
+      }
+    } else if (clusterWidth(current) === 2 && row[x + 1] === "") {
+      row[x + 1] = " ";
+      this.roles[y][x + 1] = "chrome";
+      this.masks[y][x + 1] = 0;
+    }
+    row[x] = " ";
+    this.roles[y][x] = "chrome";
+    this.masks[y][x] = 0;
+  }
+
+  /**
+   * Writes one glyph into one cell; a wide glyph reserves the next cell as an empty
+   * continuation so the grid keeps one column per cell and rows keep their visual
+   * width. Overwriting either half of a wide glyph clears the other half.
+   */
   put(x: number, y: number, ch: string, role: Role = "chrome") {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height || y >= this.limit) return;
+    const width = clusterWidth(ch);
+    if (width === 0) return;
+    if (width === 2) {
+      if (x + 1 >= this.width) return;
+      this.erase(x, y);
+      this.erase(x + 1, y);
+      this.cells[y][x] = ch;
+      this.roles[y][x] = role;
+      this.masks[y][x] = 0;
+      this.cells[y][x + 1] = "";
+      this.roles[y][x + 1] = role;
+      this.masks[y][x + 1] = 0;
+      return;
+    }
+    this.erase(x, y);
     this.cells[y][x] = ch;
     this.roles[y][x] = role;
     this.masks[y][x] = BITS[ch] ?? 0;
@@ -98,7 +148,9 @@ export class Frame {
   /** Adds direction bits to a cell; the glyph follows the merged mask. */
   add(x: number, y: number, bits: number, role: Role = "chrome") {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height || y >= this.limit) return;
-    const next = this.masks[y][x]! | bits;
+    const current = this.cells[y][x];
+    if (current === "" || (current !== undefined && clusterWidth(current) > 1)) this.erase(x, y);
+    const next = this.masks[y][x] | bits;
     this.masks[y][x] = next;
     this.cells[y][x] = GLYPH[next] ?? this.cells[y][x];
     this.roles[y][x] = role;
@@ -139,13 +191,34 @@ export class Frame {
     this.vRun(y1, y2, x, role);
   }
 
-  text(x: number, y: number, value: string, max = this.width - x, role: Role = "chrome") {
+  /**
+   * Writes clusters left to right within [x, end), never splitting a wide cluster and
+   * clipping it at the column edge. Returns the column after the last cluster and
+   * whether the whole value fitted before the edge.
+   */
+  private draw(x: number, y: number, value: string, end: number, role: Role): { column: number; full: boolean } {
     let column = x;
-    for (const ch of value) {
-      if (column >= x + max || column >= this.width) return;
-      if (column >= 0) this.put(column, y, ch, role);
-      column += 1;
+    for (const cluster of graphemes(value)) {
+      const width = clusterWidth(cluster);
+      if (width === 0) {
+        const previous = column - 1;
+        const row = this.cells[y];
+        if (row && previous >= 0 && previous < this.width) {
+          const head = row[previous] === "" ? previous - 1 : previous;
+          const glyph = head >= 0 ? row[head] : undefined;
+          if (glyph !== undefined && glyph !== " ") row[head] = glyph + cluster;
+        }
+        continue;
+      }
+      if (column + width > end || column + width > this.width) return { column, full: false };
+      if (column >= 0) this.put(column, y, cluster, role);
+      column += width;
     }
+    return { column, full: true };
+  }
+
+  text(x: number, y: number, value: string, max = this.width - x, role: Role = "chrome") {
+    this.draw(x, y, value, Math.min(x + max, this.width), role);
   }
 
   /**
@@ -158,12 +231,11 @@ export class Frame {
     for (const [value, role] of parts) {
       if (column >= end) break;
       const room = end - column;
-      const text = value.length > room ? clip(value, room) : value;
-      for (const ch of text) {
-        if (column >= 0) this.put(column, y, ch, role);
-        column += 1;
-      }
-      if (text.length < value.length) break;
+      const fits = displayWidth(value) <= room;
+      const text = fits ? value : clip(value, room);
+      const written = this.draw(column, y, text, end, role);
+      column = written.column;
+      if (!fits || !written.full) break;
     }
     return column;
   }
@@ -228,15 +300,24 @@ export class Frame {
 
 export function clip(value: string, width: number): string {
   if (width <= 0) return "";
-  if (value.length <= width) return value;
+  if (displayWidth(value) <= width) return value;
   if (width === 1) return "…";
-  return `${value.slice(0, width - 1)}…`;
+  let out = "";
+  let used = 0;
+  for (const cluster of graphemes(value)) {
+    const clusterColumns = clusterWidth(cluster);
+    if (used + clusterColumns > width - 1) break;
+    out += cluster;
+    used += clusterColumns;
+  }
+  return `${out}…`;
 }
 
 /**
  * Splits a title into lines no wider than `width`, breaking on spaces and, when a
- * single word is longer than a line, where the word overflows. Nothing is dropped: a
- * name is the one thing a box must never lose, so the box grows instead.
+ * single word is longer than a line, between whole grapheme clusters where the word
+ * overflows. Nothing is dropped: a name is the one thing a box must never lose, so
+ * the box grows instead.
  */
 export function wrap(value: string, width: number): string[] {
   if (width <= 0) return [];
@@ -249,12 +330,24 @@ export function wrap(value: string, width: number): string[] {
   };
   for (const word of value.split(/\s+/)) {
     if (!word) continue;
-    if (line && line.length + 1 + word.length > width) flush();
-    if (word.length > width) {
-      for (let start = 0; start < word.length; start += width) {
-        flush();
-        line = word.slice(start, start + width);
+    const wordWidth = displayWidth(word);
+    if (line && displayWidth(line) + 1 + wordWidth > width) flush();
+    if (wordWidth > width) {
+      let chunk = "";
+      let used = 0;
+      for (const cluster of graphemes(word)) {
+        const clusterColumns = clusterWidth(cluster);
+        if (used > 0 && used + clusterColumns > width) {
+          flush();
+          line = chunk;
+          chunk = "";
+          used = 0;
+        }
+        chunk += cluster;
+        used += clusterColumns;
       }
+      flush();
+      line = chunk;
       continue;
     }
     line = line ? `${line} ${word}` : word;

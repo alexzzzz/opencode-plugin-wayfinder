@@ -31,8 +31,9 @@ import { clip, Frame, wrap, type Role } from "./grid.ts";
 import { drawLegend, legendPlan, type LegendEntry, type Rect } from "./legend.ts";
 import { DEFAULT_ZOOM, formatZoom, isDefaultZoom, spaced } from "./zoom.ts";
 import { pinAt, type Target } from "./cursor.ts";
+import { displayWidth } from "./width.ts";
 
-export { clip, Frame, ROLES, wrap } from "./grid.ts";
+export { clip, clusterWidth, displayWidth, Frame, graphemes, ROLES, wrap } from "./grid.ts";
 export type { Role, Segment } from "./grid.ts";
 export type { LegendEntry, Rect } from "./legend.ts";
 
@@ -52,8 +53,9 @@ function statusGlyph(ticket: Ticket, frontier: Set<string>): string {
 
 /** The title on the left and the view state on the right; nothing else. */
 function header(frame: Frame, title: string, right: string) {
-  frame.text(frame.width - right.length - 1, 0, right, right.length, "chrome");
-  frame.text(1, 0, clip(title, Math.max(0, frame.width - right.length - 3)), frame.width - right.length - 3, "text");
+  const rightWidth = displayWidth(right);
+  frame.text(frame.width - rightWidth - 1, 0, right, rightWidth, "chrome");
+  frame.text(1, 0, clip(title, Math.max(0, frame.width - rightWidth - 3)), frame.width - rightWidth - 3, "text");
 }
 
 function footer(frame: Frame, keys: string) {
@@ -272,7 +274,9 @@ function boxLayout(tickets: Ticket[], zoom: number, height: number): Layout {
   // step then adds columns, which is the only thing the wheel changes once names are
   // never cut.
   const border = Math.max(0, ...tickets.map((ticket) => 1 + 1 + shortId(ticket.id).length + 2 + ticket.type.length));
-  const mean = tickets.length ? Math.round(tickets.reduce((sum, ticket) => sum + ticket.title.length, 0) / tickets.length) : 0;
+  const mean = tickets.length
+    ? Math.round(tickets.reduce((sum, ticket) => sum + displayWidth(ticket.title), 0) / tickets.length)
+    : 0;
   const base = Math.max(16, border + 4, Math.ceil(mean / 2) + 4);
   const nodeW = base + Math.round(Math.max(0, zoom - 1) * 6);
 
@@ -406,6 +410,9 @@ function drawBox(frame: Frame, entry: Ticket, node: LayoutNode, frontier: Set<st
  */
 export interface Painting {
   rows: string[];
+  /** The cell grid, one entry per terminal column: a wide glyph sits in its first
+   *  cell and the next cell is the empty continuation it reserves. */
+  cells: string[][];
   roles: Role[][];
   /** Cells the legend card covers: the map is not visible there, so a check that reads
    *  the map has to skip this rectangle. */
@@ -482,7 +489,7 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   // A reference owns its cells: a later wire crossing them must not scribble over the
   // number, so every label goes on after the wires and before the arrowheads.
   for (const ref of refs) {
-    frame.runs(ref.x, ref.y, [[ref.text, ref.role]], ref.text.length);
+    frame.runs(ref.x, ref.y, [[ref.text, ref.role]], displayWidth(ref.text));
   }
   for (const arrow of arrows) {
     if (frame.cells[arrow.y]?.[arrow.x] === "─") frame.put(arrow.x, arrow.y, "▸", arrow.role);
@@ -513,6 +520,7 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   }
   return {
     rows: frame.rows(),
+    cells: frame.cells,
     roles: frame.roles,
     legend: card,
     hits,

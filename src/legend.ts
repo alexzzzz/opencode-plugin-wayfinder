@@ -4,6 +4,7 @@
  */
 
 import type { Frame, Role } from "./grid.ts";
+import { displayWidth } from "./width.ts";
 
 /**
  * The key for the marks: a card in the bottom-right corner, one entry per row, drawn
@@ -54,7 +55,7 @@ export function legendPlan(height: number): Legend {
   if (!entries.length) return { entries: [], width: 0, height: 0 };
   return {
     entries,
-    width: Math.max(...entries.map(({ mark, word }) => mark.length + 1 + word.length)) + 4,
+    width: Math.max(...entries.map(({ mark, word }) => displayWidth(mark) + 1 + displayWidth(word))) + 4,
     height: entries.length + 2,
   };
 }
