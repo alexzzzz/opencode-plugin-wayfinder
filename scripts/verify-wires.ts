@@ -11,7 +11,7 @@
  */
 
 import { paintMap } from "../src/render.ts";
-import { cellsOf, type LayoutEdge, type Point, type Ticket, type TicketType } from "../src/layout.ts";
+import { cellsOf, type Layout, type LayoutEdge, type Point, type Ticket, type TicketType } from "../src/layout.ts";
 
 const ticket = (id: string, title: string, type: TicketType, blockedBy: string[] = []): Ticket => ({
   id,
@@ -123,6 +123,144 @@ const where = (merged: Merge[]) =>
     .slice(0, 3)
     .map(({ owner, keys }) => `${owner} ${keys.join(" + ")}`)
     .join("; ");
+
+/** Every dependency between work tickets, as blocker -> blocked. */
+function workDependencies(map: Ticket[]): Array<[string, string]> {
+  const work = new Map(map.filter((entry) => entry.type !== "map").map((entry) => [entry.id, entry]));
+  const deps: Array<[string, string]> = [];
+  for (const entry of work.values()) {
+    for (const blocker of entry.blockedBy) {
+      if (work.has(blocker)) deps.push([blocker, entry.id]);
+    }
+  }
+  return deps;
+}
+
+/** A layout warning that names an omitted cyclic dependency and says it is not drawn. */
+const namesOmittedDependency = (warning: string, blocker: string, blocked: string) =>
+  warning.startsWith("cycle:") && warning.includes(blocker) && warning.includes(blocked) && /not drawn/i.test(warning);
+
+/** The existing layering warning that walks the cycle path, distinct from an omitted-edge warning. */
+const hasCyclePathWarning = (warnings: string[]) => warnings.some((warning) => /^cycle: .+ -> .+ -> .+/.test(warning));
+
+/**
+ * The cycle contract read through the layout: a dependency whose blocker sits in an
+ * earlier column has its wire, a dependency whose blocker sits in the same or a later
+ * column has no wire and is named by a warning that says it is not drawn, the cycle
+ * path warning is still present, no two wires merge, and every wire is one path.
+ */
+function cycleLayoutProblems(map: Ticket[], layout: Layout, label: string, firstColumn: string[] = []): string[] {
+  const problems: string[] = [];
+  const merged = mergedCells(layout.edges);
+  const broken = brokenPaths(layout.edges);
+  if (merged.length) problems.push(`${label} merged ${merged.slice(0, 2).map((entry) => entry.owner).join(", ")}`);
+  if (broken.length) problems.push(`${label} broken ${broken.slice(0, 2).join(", ")}`);
+  const edges = new Set(layout.edges.map((edge) => `${edge.from}>${edge.to}`));
+  for (const [blocker, blocked] of workDependencies(map)) {
+    const from = layout.byId.get(blocker)?.layer;
+    const to = layout.byId.get(blocked)?.layer;
+    if (from === undefined || to === undefined) {
+      problems.push(`${label} missing node for ${blocker}>${blocked}`);
+      continue;
+    }
+    const key = `${blocker}>${blocked}`;
+    if (from < to) {
+      if (!edges.has(key)) problems.push(`${label} lost drawable edge ${key}`);
+    } else {
+      if (edges.has(key)) problems.push(`${label} routed omitted edge ${key}`);
+      if (!layout.warnings.some((warning) => namesOmittedDependency(warning, blocker, blocked))) {
+        problems.push(`${label} omitted ${key} has no naming warning`);
+      }
+    }
+  }
+  if (!hasCyclePathWarning(layout.warnings)) problems.push(`${label} lost the cycle path warning`);
+  for (const id of firstColumn) {
+    if (layout.byId.get(id)?.layer !== 0) problems.push(`${label} ${id} is not in the first column`);
+  }
+  return problems;
+}
+
+// A clean cycle is a data mistake GitHub allows: two or three tickets that block each
+// other. The map paints at every zoom instead of throwing, draws the directions that run
+// forward between columns, and names each dependency it cannot draw because its blocker
+// sits in the same or a later column.
+const twoTicketCycle: Ticket[] = [
+  { id: "gh:1", title: "The map", type: "map", status: "open", blockedBy: [] },
+  ticket("gh:100", "First half of the cycle", "task", ["gh:101"]),
+  ticket("gh:101", "Second half of the cycle", "task", ["gh:100"]),
+];
+const threeTicketCycle: Ticket[] = [
+  { id: "gh:1", title: "The map", type: "map", status: "open", blockedBy: [] },
+  ticket("gh:100", "First link in the cycle", "research", ["gh:101"]),
+  ticket("gh:101", "Second link in the cycle", "grilling", ["gh:102"]),
+  ticket("gh:102", "Third link in the cycle", "task", ["gh:100"]),
+];
+const mixedCycle: Ticket[] = [
+  { id: "gh:1", title: "The map", type: "map", status: "open", blockedBy: [] },
+  ticket("gh:100", "First half of the cycle", "task", ["gh:101"]),
+  ticket("gh:101", "Second half of the cycle", "task", ["gh:100"]),
+  ticket("gh:102", "Independent ticket in the first column", "task"),
+  ticket("gh:103", "Ticket blocked by the independent one", "task", ["gh:102"]),
+];
+
+const cycleZooms = [0.5, 0.75, 1, 1.5, 2, 3] as const;
+
+function checkCycleMaps(label: string, map: Ticket[], firstColumn: string[] = []) {
+  const problems: string[] = [];
+  for (const zoom of cycleZooms) {
+    let painting: ReturnType<typeof paintMap>;
+    try {
+      painting = paintMap(map, { width: 120, height: 36, title: label, selected: map[1]!.id, zoom });
+    } catch (error) {
+      problems.push(`${zoom}x threw: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    problems.push(...cycleLayoutProblems(map, painting.layout, `${zoom}x`, firstColumn));
+  }
+  check(`${label} paints at the mark levels and every box zoom (${problems.slice(0, 3).join("; ") || "clean"})`, problems.length === 0);
+}
+
+checkCycleMaps("clean two-ticket cycle", twoTicketCycle);
+checkCycleMaps("clean three-ticket cycle", threeTicketCycle);
+checkCycleMaps("cycle beside a first-column ticket", mixedCycle, ["gh:102"]);
+
+// The omitted-dependency warning is a layout warning like any other, so the painted
+// frame's warning row carries it beside the existing cycle path warning.
+const cycleWarningProblems: string[] = [];
+for (const [label, map] of [
+  ["two-ticket cycle", twoTicketCycle],
+  ["three-ticket cycle", threeTicketCycle],
+  ["mixed cycle", mixedCycle],
+] as const) {
+  const height = 44;
+  let painting: ReturnType<typeof paintMap>;
+  try {
+    painting = paintMap(map, { width: 180, height, title: "cycle warnings", selected: map[1]!.id, zoom: 1 });
+  } catch (error) {
+    cycleWarningProblems.push(`${label} threw: ${error instanceof Error ? error.message : String(error)}`);
+    continue;
+  }
+  const row = painting.rows[height - 2] ?? "";
+  const omitted = workDependencies(map).filter(([blocker, blocked]) => {
+    const from = painting.layout.byId.get(blocker)?.layer;
+    const to = painting.layout.byId.get(blocked)?.layer;
+    return from !== undefined && to !== undefined && from >= to;
+  });
+  if (omitted.length === 0) cycleWarningProblems.push(`${label} has no omitted dependency`);
+  for (const [blocker, blocked] of omitted) {
+    const warning = painting.layout.warnings.find((entry) => namesOmittedDependency(entry, blocker, blocked));
+    if (!warning) {
+      cycleWarningProblems.push(`${label} has no naming warning for ${blocker}>${blocked}`);
+      continue;
+    }
+    if (!row.includes(warning)) cycleWarningProblems.push(`${label} warning row lacks "${warning}" (got "${row.trim()}")`);
+  }
+  if (!hasCyclePathWarning(painting.layout.warnings)) cycleWarningProblems.push(`${label} lost the cycle path warning`);
+}
+check(
+  `each omitted cyclic dependency warning reaches the painted warning row (${cycleWarningProblems.slice(0, 2).join("; ") || "clean"})`,
+  cycleWarningProblems.length === 0,
+);
 
 // Nine topics, nine implementations, nine checks: the shape of a map where one ticket
 // unblocks a whole fan, and it is the shape that used to draw the same line twice.
@@ -357,7 +495,9 @@ function variedGraph(shape: string, seed: number): Ticket[] {
 }
 
 const variedFailures: string[] = [];
+const variedCycleFailures: string[] = [];
 let variedCount = 0;
+let variedCycleCount = 0;
 for (const shape of ["hub", "wide fan", "shared blockers", "skipped columns", "cycles", "seeded random"]) {
   for (let index = 0; index < 5; index++) {
     const map = variedGraph(shape, 700 + index * 37);
@@ -379,6 +519,10 @@ for (const shape of ["hub", "wide fan", "shared blockers", "skipped columns", "c
         if (merged.length || broken.length) {
           variedFailures.push(`${shape}#${index} ${width}x${height}@${zoom}x: ${where(merged) || broken.slice(0, 2).join(", ")}`);
         }
+        if (shape === "cycles") {
+          variedCycleCount++;
+          variedCycleFailures.push(...cycleLayoutProblems(map, layout, `cycles#${index} ${width}x${height}@${zoom}x`));
+        }
       }
     }
   }
@@ -386,6 +530,10 @@ for (const shape of ["hub", "wide fan", "shared blockers", "skipped columns", "c
 check(
   `deterministic varied maps report zero merged wire cells (${variedFailures.slice(0, 2).join("; ") || `${variedCount} maps clean`})`,
   variedFailures.length === 0,
+);
+check(
+  `varied cycle maps wire every forward dependency and name every omitted one (${variedCycleFailures.slice(0, 2).join("; ") || `${variedCycleCount} cycle maps clean`})`,
+  variedCycleCount > 0 && variedCycleFailures.length === 0,
 );
 
 // A hub that leads to nine tickets opens nine rows on its border: one shared row would read
