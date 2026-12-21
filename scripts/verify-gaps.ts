@@ -29,7 +29,6 @@ function joints(nodes: LayoutNode[]) {
   const starts = order.map((layer) => Math.min(...columns.get(layer)!.map((node) => node.x)));
   const widths = order.map((layer) => columns.get(layer)![0]!.w);
   return {
-    order,
     count: order.length,
     gaps: order.slice(0, -1).map((_, index) => starts[index + 1]! - (starts[index]! + widths[index]!)),
     width: Math.max(...nodes.map((node) => node.x + node.w)),
@@ -38,7 +37,7 @@ function joints(nodes: LayoutNode[]) {
 }
 
 const layout = paintMap(tickets, view).layout;
-const { order, count, gaps, width, nodeW } = joints(layout.nodes);
+const { count, gaps, width, nodeW } = joints(layout.nodes);
 
 let failures = 0;
 const check = (label: string, ok: boolean) => {

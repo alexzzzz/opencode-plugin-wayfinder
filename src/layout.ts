@@ -25,9 +25,7 @@ export interface Ticket {
   outcome?: "completed" | "dropped";
   assignee?: string;
   blockedBy: string[];
-  /** The map issue this ticket is a sub-issue of; the map node has no parent. */
-  parent?: string;
-  /** Set by the GitHub source; absent for local markdown. */
+  /** Set by the GitHub source. */
   url?: string;
   warnings?: string[];
 }
@@ -304,7 +302,7 @@ export function measureColumns(tickets: Ticket[]): { layers: string[][]; warning
 }
 
 export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
-  const { banner, work, workById, layerOf, layers, crossingCount, exitLead, warnings } = columnsOf(tickets);
+  const { banner, workById, layers, crossingCount, exitLead, warnings } = columnsOf(tickets);
 
   const nodes: LayoutNode[] = [];
   // A box opens its border to a connector, so the edge lands on the frame cell and

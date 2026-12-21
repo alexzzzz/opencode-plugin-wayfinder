@@ -67,7 +67,7 @@ function wireCells(points: Layout["edges"][number]["points"]) {
 }
 
 const bends = (points: Layout["edges"][number]["points"]) =>
-  points.filter((point, index) => index > 0 && index < points.length - 1).length;
+  points.filter((_point, index) => index > 0 && index < points.length - 1).length;
 
 for (const [width, height] of sizes) {
   for (const zoom of zooms) {

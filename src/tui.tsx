@@ -16,7 +16,7 @@ import type { Plugin } from "@opencode/plugin/tui";
 import { frontierOf, type Ticket } from "./layout.ts";
 import type { MapGraph } from "./map.ts";
 import { NO_PAN, beginGrab, dragTo, type Grab, type Pan } from "./pan.ts";
-import { DOUBLE_CLICK_MS, DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
+import { DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
 import {

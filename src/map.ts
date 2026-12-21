@@ -8,7 +8,7 @@
 import type { Ticket } from "./layout.ts";
 
 export interface MapGraph {
-  /** `gh:<map issue>` for GitHub, `local:<dir>` for a markdown directory. */
+  /** `<map issue>`'s id, `gh:<number>`. */
   id: string;
   title: string;
   destination: string;
@@ -18,16 +18,10 @@ export interface MapGraph {
   /** The fog: in-scope questions not sharp enough to be tickets yet. */
   fog: string[];
   outOfScope: string[];
-  origin: "github" | "local";
   url?: string;
   tickets: Ticket[];
   /** Anything the source could not make sense of, shown on the frame. */
   warnings: string[];
-}
-
-export interface MapSource {
-  load(): Promise<MapGraph>;
-  open(ticket: Ticket): void;
 }
 
 /** Splits a map body into its `## Section` parts. Unknown sections are ignored. */

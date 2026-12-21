@@ -24,7 +24,7 @@ const tickets: Ticket[] = [
 ];
 
 const root: Ticket = { id: "m1", title: "colour check", type: "map", status: "open", blockedBy: [] };
-const graph = [root, ...tickets.map((ticket) => ({ ...ticket, parent: root.id }))];
+const graph = [root, ...tickets];
 
 const options = { width: 180, height: 40, title: "colour check", selected: "t3", zoom: 2 };
 const painted = paintMap(graph, options);
