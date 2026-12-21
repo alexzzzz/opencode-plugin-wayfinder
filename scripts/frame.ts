@@ -11,7 +11,7 @@ import type { Painting } from "../src/render.ts";
  */
 export function mapFrame(painting: Painting): string {
   const card = painting.legend;
-  const rows = painting.rows.map((row) => [...row]);
+  const rows = painting.cells.map((row) => [...row]);
   if (card) {
     for (let y = card.y; y < card.y + card.height; y++) {
       for (let x = card.x; x < card.x + card.width; x++) {
@@ -19,5 +19,5 @@ export function mapFrame(painting: Painting): string {
       }
     }
   }
-  return rows.map((row) => row.join("")).join("\n");
+  return rows.map((row) => row.join("").replace(/\s+$/, "")).join("\n");
 }

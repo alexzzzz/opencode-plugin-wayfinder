@@ -10,6 +10,8 @@
  * much of the result fits.
  */
 
+import { ticketWarning } from "./map.ts";
+
 export type TicketType = "research" | "prototype" | "grilling" | "task" | "map";
 
 export interface Ticket {
@@ -25,9 +27,7 @@ export interface Ticket {
   outcome?: "completed" | "dropped";
   assignee?: string;
   blockedBy: string[];
-  /** The map issue this ticket is a sub-issue of; the map node has no parent. */
-  parent?: string;
-  /** Set by the GitHub source; absent for local markdown. */
+  /** Set by the GitHub source. */
   url?: string;
   warnings?: string[];
 }
@@ -255,7 +255,9 @@ interface Columns {
 function columnsOf(tickets: Ticket[]): Columns {
   const warnings: string[] = [];
   for (const ticket of tickets) {
-    for (const warning of ticket.warnings ?? []) warnings.push(`${ticket.id}: ${warning}`);
+    for (const warning of ticket.warnings ?? []) {
+      warnings.push(ticketWarning(ticket, warning));
+    }
   }
 
   // The map is the frame of the graph, not a node in it: it is drawn as one card above
@@ -300,7 +302,7 @@ export function measureColumns(tickets: Ticket[]): { layers: string[][]; warning
 }
 
 export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
-  const { banner, work, workById, layerOf, layers, crossingCount, exitLead, warnings } = columnsOf(tickets);
+  const { banner, workById, layers, crossingCount, exitLead, warnings } = columnsOf(tickets);
 
   const nodes: LayoutNode[] = [];
   // A box opens its border to a connector, so the edge lands on the frame cell and

@@ -15,9 +15,8 @@ import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { frontierOf, type Ticket } from "./layout.ts";
 import type { MapGraph } from "./map.ts";
-import { NO_PAN, beginGrab, dragTo, scalePan, type Grab, type Pan } from "./pan.ts";
-import { panToPin, pinAt } from "./cursor.ts";
-import { DOUBLE_CLICK_MS, DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
+import { NO_PAN, beginGrab, dragTo, type Grab, type Pan } from "./pan.ts";
+import { DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
 import {
@@ -31,8 +30,11 @@ import {
   type ViewOptions,
 } from "./render.ts";
 import { step, type Direction } from "./nav.ts";
+import { paintCells } from "./paint.ts";
 import { loadGithubMap } from "./source/github.ts";
 import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
+import { compensation, zoomAt } from "./view.ts";
+import { Frame, type Role } from "./grid.ts";
 
 const NAME = "wayfinder";
 const ID = "wayfinder.tui";
@@ -238,22 +240,6 @@ function openSelected() {
 }
 
 /**
- * The pan that keeps a block under the pointer when the selection changes: `painting` is
- * the frame on screen, `target` the painting of the view being selected, and the pan is the
- * one that frame was painted with. Each side is one painting, so the distance is read from
- * one layout pass per view.
- */
-export function compensation(painting: Painting, target: Painting, anchor: string | undefined): Pan | undefined {
-  const was = anchor ? painting.hits.find((hit) => hit.id === anchor) : undefined;
-  const now = anchor ? target.hits.find((hit) => hit.id === anchor) : undefined;
-  if (!was || !now || (was.x === now.x && was.y === now.y)) return undefined;
-  return {
-    x: painting.options.panX + (was.x - now.x),
-    y: painting.options.panY + (was.y - now.y),
-  };
-}
-
-/**
  * Select a ticket, or none, without moving the map under the pointer. A map wider than the
  * panel is laid out centred on the selection, so a plain `setSelected` would scroll the
  * block the user just clicked away from the cursor, and the second click of a double click
@@ -340,29 +326,6 @@ function onWheel(event: {
 }
 
 /**
- * One zoom step at a pointer inside a painting. The ticket under the pointer stays under
- * it: the pin is a fraction of the ticket's box, so it scales with the box, and a pointer
- * that is near no ticket falls back to keeping the pan relative to the spacing.
- *
- * `unpanned` is the same map at the new zoom with no pan of its own, which is the frame the
- * landing point is measured against. Both paintings arrive as values, so a check can make
- * this call with its own pair instead of reading the panel's state.
- */
-export function zoomAt(
-  painting: Painting,
-  unpanned: Painting,
-  pointer: { x: number; y: number },
-): { zoom: number; pan: Pan } {
-  const from = painting.options.zoom;
-  const to = unpanned.options.zoom;
-  const pin = pinAt(painting.hits, pointer.x, pointer.y);
-  const target = pin ? unpanned.hits.find((hit) => hit.id === pin.id) : undefined;
-  const offset = { x: painting.options.panX, y: painting.options.panY };
-  if (!pin || !target) return { zoom: to, pan: scalePan(offset, to / from) };
-  return { zoom: to, pan: panToPin(pin, target, pointer) };
-}
-
-/**
  * The view one wheel notch lands on: the next zoom step with no pan of its own, because the
  * pan that lands the pin is measured from the unpanned layout.
  */
@@ -434,19 +397,22 @@ function handleKey(event: KeyEvent) {
 
 function buildFrame(width: number, height: number): { cells: Cell[][]; painting?: Painting } {
   const theme = context!.theme;
-  const blank = (): Cell[][] =>
-    Array.from({ length: height }, () =>
-      Array.from({ length: width }, () => ({ ch: " ", fg: theme.text.muted, bg: theme.background.base })),
+  const color = palette(theme);
+  const toCells = (chars: readonly (readonly string[])[], roles: readonly (readonly Role[])[]): Cell[][] =>
+    Array.from({ length: height }, (_, row) =>
+      Array.from({ length: width }, (_, column) => ({
+        ch: chars[row]?.[column] ?? " ",
+        fg: color[roles[row]?.[column] ?? "chrome"],
+        bg: theme.background.base,
+      })),
     );
 
   const graph = snapshot().graph;
   if (!graph) {
-    const cells = blank();
+    const frame = new Frame(width, height);
     const line = snapshot().error ? `map error: ${snapshot().error}` : "loading the map…";
-    for (let column = 0; column < Math.min(width, line.length); column++) {
-      cells[1]![column] = { ch: line[column]!, fg: theme.text.muted, bg: theme.background.base };
-    }
-    return { cells };
+    frame.text(0, 1, line, width, "chrome");
+    return { cells: toCells(frame.cells, frame.roles) };
   }
 
   const options = viewOptions({
@@ -459,15 +425,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
     zoom: zoom(),
   });
   const painting = paintingFor(options);
-  const color = palette(theme);
-  const cells = Array.from({ length: height }, (_, row) =>
-    Array.from({ length: width }, (_, column) => ({
-      ch: painting.rows[row]?.[column] ?? " ",
-      fg: color[painting.roles[row]?.[column] ?? "chrome"],
-      bg: theme.background.base,
-    })),
-  );
-  return { cells, painting };
+  return { cells: toCells(painting.cells, painting.roles), painting };
 }
 
 function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }) {
@@ -539,12 +497,12 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
         // later click, key and notch reads this one instead of laying the map out again.
         const list = snapshot().graph?.tickets;
         if (painting && list) painted = { painting, tickets: list, x: this.screenX, y: this.screenY };
-        for (let row = 0; row < cells.length; row++) {
-          for (let column = 0; column < cells[row]!.length; column++) {
-            const cell = cells[row]![column]!;
-            buffer.setCell(this.screenX + column, this.screenY + row, cell.ch, cell.fg, cell.bg);
-          }
-        }
+        paintCells(
+          cells,
+          { drawText: (text, x, y, fg, bg) => buffer.drawText(text, x, y, fg, bg) },
+          this.screenX,
+          this.screenY,
+        );
       }}
     >
       <For each={Array.from({ length: props.height }, () => " ")}>

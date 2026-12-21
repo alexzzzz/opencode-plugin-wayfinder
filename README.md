@@ -51,11 +51,11 @@ along bends over a free row instead, and a map with no free row grows one rather
 merge: two wires in one cell draw as a single line, and that line claims a dependency nobody wrote.
 Wires still cross, because a crossing shows two wires meeting in one cell and that is the truth.
 
-The narrowest box already holds an average name of the map in two lines, and each zoom step adds six
-columns on top of that: the wheel is the only thing that changes a box's width, and a name never
-does. The gaps are travel and are sized one by one: a gap is as wide as the wires that cross it, so a
-column that unblocks one ticket sits closer to its neighbour than a column that unblocks six, and the
-columns keep their order and their edges.
+The narrowest box already holds an average name of the map in two lines, and each unit of zoom above
+1x adds six columns on top of that: the wheel is the only thing that changes a box's width, and a name
+never does. The gaps are travel and are sized one by one: a gap is as wide as the wires that cross it,
+so a column that unblocks one ticket sits closer to its neighbour than a column that unblocks six, and
+the columns keep their order and their edges.
 
 ## Colour
 
@@ -116,7 +116,8 @@ start screen it says so instead of opening.
 | `tab` | next ready ticket (the frontier) |
 | `enter` | open the selected issue in the browser |
 | `r` | refresh now |
-| `q` | close |
+| `q` | close the panel |
+| `escape` | close the panel |
 
 While the panel is open it owns the key layer, so these keys act on the map rather than the
 composer.
@@ -133,6 +134,21 @@ A closed ticket shows how it ended: GitHub's `stateReason` decides between a gre
 so work dropped for reasons GitHub never heard about still reads as dropped.
 
 Read-only: the panel never claims, closes or creates issues.
+
+## Checking the live GitHub source
+
+The automatic `bun run verify` suite runs offline against fixtures and never needs `gh` or the
+network. The live check is a manual smoke run against a real repository:
+
+```bash
+bun scripts/verify-source.ts [directory]
+```
+
+Run it from inside a clone that has a GitHub remote and an open issue labelled `wayfinder:map`,
+with `gh` installed and authenticated (`gh auth login`). The directory argument defaults to the
+current one. The script reads the live map over `gh` and prints its summary and the frames the
+panel would show. It stays outside `bun run verify` because it needs `gh`, the network and a real
+repository.
 
 ## Status
 

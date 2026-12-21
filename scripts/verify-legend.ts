@@ -8,7 +8,8 @@
  */
 
 import type { RGBA } from "@opentui/core";
-import { paintMap, ROLES, type Role } from "../src/render.ts";
+import { ROLES, type Role } from "../src/grid.ts";
+import { paintMap } from "../src/render.ts";
 import { palette, type ThemeColors } from "../src/palette.ts";
 import type { Ticket } from "../src/layout.ts";
 
@@ -33,7 +34,7 @@ const same = (a?: RGBA, b?: RGBA) => !!a && !!b && a.r === b.r && a.g === b.g &&
 // One ticket per state, plus the map itself, so every row of the card has a real block to
 // point at.
 const root: Ticket = { id: "m1", title: "Map", type: "map", status: "open", blockedBy: [] };
-const base: Ticket[] = [
+const tickets: Ticket[] = [
   root,
   { id: "r1", title: "Ready one", type: "task", status: "open", blockedBy: [] },
   { id: "s1", title: "Selected one", type: "task", status: "open", blockedBy: [] },
@@ -42,7 +43,6 @@ const base: Ticket[] = [
   { id: "d1", title: "Done one", type: "task", status: "closed", blockedBy: [] },
   { id: "x1", title: "Dropped one", type: "task", status: "closed", outcome: "dropped", blockedBy: [] },
 ];
-const tickets: Ticket[] = base.map((ticket) => ({ ...ticket, parent: root.id }));
 
 const options = { width: 200, height: 60, title: "legend check", selected: "s1", zoom: 2 };
 const painted = paintMap(tickets, options);

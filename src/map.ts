@@ -8,7 +8,7 @@
 import type { Ticket } from "./layout.ts";
 
 export interface MapGraph {
-  /** `gh:<map issue>` for GitHub, `local:<dir>` for a markdown directory. */
+  /** `<map issue>`'s id, `gh:<number>`. */
   id: string;
   title: string;
   destination: string;
@@ -18,16 +18,10 @@ export interface MapGraph {
   /** The fog: in-scope questions not sharp enough to be tickets yet. */
   fog: string[];
   outOfScope: string[];
-  origin: "github" | "local";
   url?: string;
   tickets: Ticket[];
   /** Anything the source could not make sense of, shown on the frame. */
   warnings: string[];
-}
-
-export interface MapSource {
-  load(): Promise<MapGraph>;
-  open(ticket: Ticket): void;
 }
 
 /** Splits a map body into its `## Section` parts. Unknown sections are ignored. */
@@ -61,4 +55,12 @@ export function bullets(section: string | undefined): string[] {
     .filter((line) => line.startsWith("- ") || line.startsWith("* "))
     .map((line) => line.slice(2).trim())
     .filter((line) => line.length > 0 && !line.startsWith("<!--"));
+}
+
+/**
+ * A ticket warning as the frame reads it: a map card's warnings are statements about the
+ * map itself and stay bare, while a ticket's own warnings keep their ticket-id prefix.
+ */
+export function ticketWarning(ticket: Ticket, warning: string): string {
+  return ticket.type === "map" ? warning : `${ticket.id}: ${warning}`;
 }

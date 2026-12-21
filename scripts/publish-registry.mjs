@@ -3,8 +3,8 @@
 //
 //   node scripts/publish-registry.mjs [patch|minor|major]
 //
-// The command snapshots package.json and package-lock.json, bumps the version when it
-// already exists in the registry (default: patch), runs the repo check, packs the package,
+// The command snapshots package.json, picks the first version not already in the registry
+// (bumping by the requested kind, default: patch), runs the repo check, packs the package,
 // updates the packument and uploads the tarball and metadata over SSH/SCP.
 
 import { spawnSync } from "node:child_process"
@@ -12,14 +12,17 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { assertBumpKind, selectVersion } from "./version-selection.mjs"
 
 const REGISTRY_URL = (process.env.NPM_REGISTRY_URL ?? "https://npm.bunny-kingsnake.ts.net").replace(/\/$/, "")
 const SSH_HOST = process.env.NPM_REGISTRY_SSH_HOST ?? "spb-ipv4"
 const REMOTE_ROOT = "/srv/npm-registry"
 const bump = process.argv[2] ?? "patch"
 
-if (!["patch", "minor", "major"].includes(bump)) {
-  console.error(`unknown bump "${bump}"; expected patch, minor or major`)
+try {
+  assertBumpKind(bump)
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error))
   process.exit(2)
 }
 
@@ -53,27 +56,6 @@ function run(command, args, options = {}) {
   return r
 }
 
-function parseVersion(version) {
-  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version)
-  if (!m) fail(`unsupported version "${version}" in package.json`)
-  return m.slice(1).map(Number)
-}
-
-function nextVersion(version, kind) {
-  let [major, minor, patch] = parseVersion(version)
-  if (kind === "major") {
-    major += 1
-    minor = 0
-    patch = 0
-  } else if (kind === "minor") {
-    minor += 1
-    patch = 0
-  } else {
-    patch += 1
-  }
-  return `${major}.${minor}.${patch}`
-}
-
 function fetchPackument(name) {
   const encoded = encodeURIComponent(name)
   return fetch(`${REGISTRY_URL}/${encoded}`, { signal: AbortSignal.timeout(15000) }).then(async (res) => {
@@ -96,7 +78,6 @@ function upload(source, remoteDest) {
 }
 
 const packageJsonPath = join(process.cwd(), "package.json")
-const lockPath = join(process.cwd(), "package-lock.json")
 if (!existsSync(packageJsonPath)) fail(`no package.json in ${process.cwd()}`)
 const pkg = JSON.parse(readFileSync(packageJsonPath, "utf8"))
 if (!pkg.name || !pkg.version) fail("package.json needs name and version")
@@ -106,37 +87,35 @@ const scope = `@${m[1]}`
 const shortName = m[2]
 
 const packageSnapshot = readFileSync(packageJsonPath)
-const lockSnapshot = existsSync(lockPath) ? readFileSync(lockPath) : null
-const tempDir = mkdtempSync(join(tmpdir(), `${shortName}-pack-`))
+let packageChanged = false
+let tempDir = null
 let uploadedMetadata = false
+let remotePrepared = false
 let metadataTempRemote = null
+let tarballTempRemote = null
+let tarballFinalRemote = null
+let tarballMoved = false
 
 function restore() {
-  writeFileSync(packageJsonPath, packageSnapshot)
-  if (lockSnapshot) writeFileSync(lockPath, lockSnapshot)
-  else if (existsSync(lockPath)) rmSync(lockPath, { force: true })
+  if (packageChanged) writeFileSync(packageJsonPath, packageSnapshot)
 }
 
 try {
   const existing = await fetchPackument(pkg.name)
   const currentVersion = pkg.version
-  let version = currentVersion
+  const publishedVersions = Object.keys(existing?.versions ?? {})
+  const version = selectVersion(currentVersion, bump, publishedVersions)
 
-  if (existing?.versions?.[currentVersion]) {
-    version = nextVersion(currentVersion, bump)
+  if (version !== currentVersion) {
     pkg.version = version
+    packageChanged = true
     writeFileSync(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
-    if (existsSync(lockPath)) {
-      const lock = JSON.parse(readFileSync(lockPath, "utf8"))
-      lock.version = version
-      if (lock.packages?.[""]) lock.packages[""].version = version
-      writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`)
-    }
     console.log(`${pkg.name}: ${currentVersion} is already published, bumped to ${version}`)
   }
 
   run("npm", ["run", "check", "--if-present"])
 
+  tempDir = mkdtempSync(join(tmpdir(), `${shortName}-pack-`))
   run("npm", ["pack", "--pack-destination", tempDir, "--silent"])
   const packed = readdirSync(tempDir).filter((f) => f.endsWith(".tgz"))
   if (packed.length !== 1) throw new Error(`expected one packed tarball, got ${packed.join(", ")}`)
@@ -178,16 +157,18 @@ try {
   writeFileSync(metadataPath, `${JSON.stringify(packument)}\n`)
   const stamp = `${Date.now()}-${process.pid}`
   metadataTempRemote = `${REMOTE_ROOT}/.metadata-${shortName}-${stamp}.tmp`
-  const tarballTempRemote = `${REMOTE_ROOT}/.tarball-${shortName}-${stamp}.tmp`
+  tarballTempRemote = `${REMOTE_ROOT}/.tarball-${shortName}-${stamp}.tmp`
 
   const remoteTarballDir = `${REMOTE_ROOT}/tarballs/${scope}/${shortName}`
-  const remoteTarballFinal = `${remoteTarballDir}/${tarballName}`
+  tarballFinalRemote = `${remoteTarballDir}/${tarballName}`
   const remoteMetadataDir = `${REMOTE_ROOT}/${scope}`
   const remoteMetadataFinal = `${remoteMetadataDir}/${shortName}`
 
   run("ssh", [SSH_HOST, `mkdir -p '${remoteMetadataDir}' '${remoteTarballDir}' && chmod 755 '${remoteMetadataDir}' '${remoteTarballDir}'`])
+  remotePrepared = true
   upload(tarballLocal, tarballTempRemote)
-  run("ssh", [SSH_HOST, `chmod 644 '${tarballTempRemote}' && mv -f '${tarballTempRemote}' '${remoteTarballFinal}'`])
+  run("ssh", [SSH_HOST, `chmod 644 '${tarballTempRemote}' && mv -f '${tarballTempRemote}' '${tarballFinalRemote}'`])
+  tarballMoved = true
   upload(metadataPath, metadataTempRemote)
   run("ssh", [SSH_HOST, `chmod 644 '${metadataTempRemote}' && mv -f '${metadataTempRemote}' '${remoteMetadataFinal}'`])
   uploadedMetadata = true
@@ -196,12 +177,24 @@ try {
   console.log(`  ${tarballUrl}`)
   console.log(`  ${REGISTRY_URL}/${encodeURIComponent(pkg.name)}`)
 } catch (error) {
-  if (!uploadedMetadata) restore()
-  if (metadataTempRemote) {
-    run("ssh", [SSH_HOST, `rm -f '${metadataTempRemote}'`], { allowFail: true })
+  if (!uploadedMetadata) {
+    restore()
+    if (remotePrepared) {
+      const cleanupPaths = [metadataTempRemote, tarballTempRemote]
+      if (tarballMoved && tarballFinalRemote) cleanupPaths.push(tarballFinalRemote)
+      const quoted = cleanupPaths.filter(Boolean).map((path) => `'${path}'`).join(" ")
+      if (quoted) {
+        try {
+          const cleanup = run("ssh", [SSH_HOST, `rm -f ${quoted}`], { allowFail: true })
+          if (cleanup.status !== 0) console.error(`warning: cleanup on ${SSH_HOST} exited with ${cleanup.status}`)
+        } catch (cleanupError) {
+          console.error(`warning: cleanup on ${SSH_HOST} failed: ${cleanupError.message}`)
+        }
+      }
+    }
   }
   console.error(`publish failed: ${error.message}`)
   process.exit(1)
 } finally {
-  rmSync(tempDir, { recursive: true, force: true })
+  if (tempDir) rmSync(tempDir, { recursive: true, force: true })
 }

@@ -13,16 +13,17 @@ import type { Ticket, TicketType } from "../layout.ts";
 
 const TYPES: TicketType[] = ["research", "prototype", "grilling", "task"];
 
-const GRAPHQL = `query($owner:String!,$repo:String!,$n:Int!){
+export const GRAPHQL = `query($owner:String!,$repo:String!,$n:Int!){
   repository(owner:$owner,name:$repo){
     issue(number:$n){
       number title state stateReason url body
       subIssues(first:100){
+        totalCount
         nodes{
           number title state stateReason url
-          labels(first:20){nodes{name}}
-          assignees(first:5){nodes{login}}
-          blockedBy(first:30){nodes{number state}}
+          labels(first:20){totalCount nodes{name}}
+          assignees(first:5){totalCount nodes{login}}
+          blockedBy(first:30){totalCount nodes{number state}}
         }
       }
     }
@@ -84,16 +85,37 @@ function typeOf(labels: string[]): TicketType | undefined {
   return undefined;
 }
 
-interface IssueNode {
+/** A collection as the GraphQL query asks for it: one page of nodes beside its total. */
+export interface GithubCollection<T> {
+  totalCount?: number;
+  nodes: T[];
+}
+
+export interface GithubIssueNode {
   number: number;
   title: string;
   state: "OPEN" | "CLOSED";
   /** How GitHub closed it: `NOT_PLANNED` is a ticket closed without the work. */
   stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   url: string;
-  labels: { nodes: Array<{ name: string }> };
-  assignees: { nodes: Array<{ login: string }> };
-  blockedBy: { nodes: Array<{ number: number; state: "OPEN" | "CLOSED" }> };
+  labels: GithubCollection<{ name: string }>;
+  assignees: GithubCollection<{ login: string }>;
+  blockedBy: GithubCollection<{ number: number; state: "OPEN" | "CLOSED" }>;
+}
+
+export interface GithubMapIssue {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED";
+  stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
+  url: string;
+  body: string;
+  subIssues: GithubCollection<GithubIssueNode>;
+}
+
+export interface GithubPayload {
+  data?: { repository?: { issue?: GithubMapIssue } };
+  errors?: Array<{ message: string }>;
 }
 
 /**
@@ -105,6 +127,90 @@ function outcomeOf(node: { state: "OPEN" | "CLOSED"; stateReason?: string | null
   if (node.state !== "CLOSED") return undefined;
   if (labels.includes("wayfinder:cancelled")) return "dropped";
   return node.stateReason === "NOT_PLANNED" ? "dropped" : "completed";
+}
+
+/**
+ * Fewer nodes than the collection's totalCount means GitHub returned a truncated page.
+ * A payload without a total (older fixtures or partial responses) cannot tell, so it
+ * adds no warning.
+ */
+function truncationWarning(scope: string, collection: string, returned: number, total: number | undefined): string | undefined {
+  if (typeof total !== "number" || returned >= total) return undefined;
+  return `${scope} ${collection} truncated: ${returned} of ${total} returned`;
+}
+
+/**
+ * Turns one decoded GraphQL response into the map graph. Pure: no `gh`, repository
+ * or network, so fixtures can pin labels, outcomes, sections and warnings.
+ */
+export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote: string): MapGraph {
+  if (payload.errors?.length) throw new Error(payload.errors[0]!.message);
+  const issue = payload.data?.repository?.issue;
+  if (!issue) throw new Error(`issue #${mapNumber} not found in ${remote}`);
+
+  const warnings: string[] = [];
+  const sections = parseSections(issue.body ?? "");
+  const tickets: Ticket[] = [];
+
+  const subIssuesWarning = truncationWarning(`#${issue.number}`, "sub-issues", issue.subIssues.nodes.length, issue.subIssues.totalCount);
+  if (subIssuesWarning) warnings.push(subIssuesWarning);
+
+  for (const node of issue.subIssues.nodes) {
+    for (const [collection, returned, total] of [
+      ["labels", node.labels.nodes.length, node.labels.totalCount],
+      ["assignees", node.assignees.nodes.length, node.assignees.totalCount],
+      ["blockers", node.blockedBy.nodes.length, node.blockedBy.totalCount],
+    ] as const) {
+      const warning = truncationWarning(`#${node.number}`, collection, returned, total);
+      if (warning) warnings.push(warning);
+    }
+
+    const labels = node.labels.nodes.map((label) => label.name);
+    const type = typeOf(labels);
+    if (!type) {
+      warnings.push(`#${node.number} has no wayfinder:<type> label`);
+      continue;
+    }
+    const outcome = outcomeOf(node, labels);
+    tickets.push({
+      id: `gh:${node.number}`,
+      title: node.title,
+      type,
+      status: node.state === "CLOSED" ? "closed" : "open",
+      ...(outcome ? { outcome } : {}),
+      ...(node.assignees.nodes[0]?.login ? { assignee: node.assignees.nodes[0]!.login } : {}),
+      blockedBy: node.blockedBy.nodes.map((blocker) => `gh:${blocker.number}`),
+      url: node.url,
+    });
+  }
+
+  // The map is the root of the graph: it is the map card above the tickets and the only
+  // card of its kind. Source warnings ride on its ticket so the layout and the frame show
+  // them; the graph keeps the same full list for diagnostics.
+  const mapOutcome = outcomeOf(issue);
+  tickets.unshift({
+    id: `gh:${issue.number}`,
+    title: issue.title,
+    type: "map",
+    status: issue.state === "CLOSED" ? "closed" : "open",
+    ...(mapOutcome ? { outcome: mapOutcome } : {}),
+    blockedBy: [],
+    url: issue.url,
+    warnings,
+  });
+
+  return {
+    id: `gh:${issue.number}`,
+    title: issue.title,
+    destination: sections.get("destination") ?? "",
+    notes: sections.get("notes") ?? "",
+    decisions: bullets(sections.get("decisions so far")),
+    fog: bullets(sections.get("not yet specified")),
+    outOfScope: bullets(sections.get("out of scope")),
+    url: issue.url,
+    tickets,
+    warnings,
+  };
 }
 
 export async function loadGithubMap(cwd: string, options: { mapNumber?: number } = {}): Promise<Loaded> {
@@ -125,68 +231,8 @@ export async function loadGithubMap(cwd: string, options: { mapNumber?: number }
   if (!Number.isFinite(mapNumber) || mapNumber <= 0) throw new Error("no open issue labelled wayfinder:map in this repository");
 
   const raw = await run(gh, ["api", "graphql", "-f", `query=${GRAPHQL}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`, "-F", `n=${mapNumber}`], cwd);
-  const payload = JSON.parse(raw) as {
-    data?: { repository?: { issue?: { number: number; title: string; state: "OPEN" | "CLOSED"; stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null; url: string; body: string; subIssues: { nodes: IssueNode[] } } } };
-    errors?: Array<{ message: string }>;
-  };
-  if (payload.errors?.length) throw new Error(payload.errors[0]!.message);
-  const issue = payload.data?.repository?.issue;
-  if (!issue) throw new Error(`issue #${mapNumber} not found in ${remote}`);
-
-  const warnings: string[] = [];
-  const sections = parseSections(issue.body ?? "");
-  const tickets: Ticket[] = [];
-
-  for (const node of issue.subIssues.nodes) {
-    const labels = node.labels.nodes.map((label) => label.name);
-    const type = typeOf(labels);
-    if (!type) {
-      warnings.push(`#${node.number} has no wayfinder:<type> label`);
-      continue;
-    }
-    if (node.state === "OPEN" && node.assignees.nodes.length === 0 && node.blockedBy.nodes.length === 0) {
-      // frontier, nothing to note
-    }
-    const outcome = outcomeOf(node, labels);
-    tickets.push({
-      id: `gh:${node.number}`,
-      title: node.title,
-      type,
-      status: node.state === "CLOSED" ? "closed" : "open",
-      ...(outcome ? { outcome } : {}),
-      ...(node.assignees.nodes[0]?.login ? { assignee: node.assignees.nodes[0]!.login } : {}),
-      blockedBy: node.blockedBy.nodes.map((blocker) => `gh:${blocker.number}`),
-      parent: `gh:${issue.number}`,
-      url: node.url,
-    });
-  }
-
-  // The map is the root of the graph: every ticket hangs off it, and it is the only
-  // node without a parent.
-  const mapOutcome = outcomeOf(issue);
-  tickets.unshift({
-    id: `gh:${issue.number}`,
-    title: issue.title,
-    type: "map",
-    status: issue.state === "CLOSED" ? "closed" : "open",
-    ...(mapOutcome ? { outcome: mapOutcome } : {}),
-    blockedBy: [],
-    url: issue.url,
-  });
-
-  const graph: MapGraph = {
-    id: `gh:${issue.number}`,
-    title: issue.title,
-    destination: sections.get("destination") ?? "",
-    notes: sections.get("notes") ?? "",
-    decisions: bullets(sections.get("decisions so far")),
-    fog: bullets(sections.get("not yet specified")),
-    outOfScope: bullets(sections.get("out of scope")),
-    origin: "github",
-    url: issue.url,
-    tickets,
-    warnings,
-  };
+  const payload = JSON.parse(raw) as GithubPayload;
+  const graph = parseGithubMap(payload, mapNumber, remote);
 
   return { graph, gh };
 }

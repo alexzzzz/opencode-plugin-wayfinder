@@ -2,21 +2,40 @@
 
 Ticket: [#3](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/3). Answers how a
 dependency graph of 30–60 tickets should be laid out in a panel of roughly 60–100 columns by 20–35
-rows, given the rendering limits found in #2 (text cells, no images, `renderBefore` for raw cells).
+rows, given the rendering limits found in #2 (text cells, no images, `renderAfter` for raw cells).
 
 Frames produced by the prototype are in [frames.txt](./frames.txt). Rebuild them with
-`bun scripts/prototype.ts`.
+`bun run frames` and print them with `bun run frames:print`.
 
 ## What was built
 
 | File | Role |
 | --- | --- |
-| `src/layout.ts` | Pure layout: layering, ordering, edge routing. No terminal, no renderer. |
-| `src/render.ts` | Cell grid with box-drawing merge and the picture at every zoom. Returns the painting: rows and roles, one rectangle per ticket, the layout, its offset, and the view it was built for. |
-| `scripts/prototype.ts` | A synthetic 40-ticket map, rendered at 80×30, 150×45 and 62×24. |
+| `src/layout.ts` | Pure layout: layering, ordering, edge routing and layout warnings, plus `frontierOf`, `shortId` and `measureColumns`. No terminal, no renderer. |
+| `src/width.ts` | Pure display width: splits text into grapheme clusters and measures terminal columns, with wide East Asian and emoji clusters as two columns, combining marks as zero, and narrow text as one. |
+| `src/grid.ts` | Cell grid with box-drawing glyph merge, display-width text and line runs, clipping, wrapping, rows and cell roles. The grid keeps one entry per terminal column, with an empty continuation cell after a wide glyph. |
+| `src/paint.ts` | Host-agnostic panel paint: writes the cell grid to a paint sink as one whole grapheme cluster per non-continuation cell at its grid column, preserving each cell's colours. |
+| `src/legend.ts` | Legend card: plans its rows for the panel height and draws the key in the bottom-right corner. |
+| `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, one rectangle per ticket, the layout, its offset, and the view it was built for. |
+| `src/map.ts` | The map model (`MapGraph`), the map-body section parser (`parseSections`, `bullets`), and the ticket warning formatter (`ticketWarning`). |
+| `src/source/github.ts` | GitHub source: `gh` discovery, one GraphQL request per refresh, the pure `parseGithubMap` payload parser, and type-label and collection-limit warnings. |
+| `src/view.ts` | Pure view maths: selection compensation and zooming around a pointer, with no Solid or plugin state. |
+| `src/cursor.ts` | Zoom-to-pointer pin maths: the ticket under the pointer and the screen cell to keep there. |
+| `src/pan.ts` | Mouse pan maths: grab start, drag offset and scaled pan. |
+| `src/zoom.ts` | Zoom steps, clamping, spacing scale and label formatting. |
+| `src/wheel.ts` | Scroll gesture classification: wheel notches against a touchscreen finger stream. |
+| `src/nav.ts` | Arrow-key navigation over the geometry on screen. |
+| `src/click.ts` | Click, double-click and pan state machine. |
+| `src/palette.ts` | Maps cell roles to host theme colours. |
+| `src/tui.tsx` | The plugin panel: state signals, refresh timer, mouse, keyboard and wheel handling, and the frame painted through the panel box's `renderAfter` hook via `paintCells` into the host buffer's `drawText`, one whole cluster per cell. |
+| `scripts/prototype.ts` | A synthetic 40-ticket map, written as six frames at the two panel sizes, 80×30 and 150×45. |
 
-Both modules are renderer-agnostic on purpose: the TUI layer from the #2 sketch writes the same
-cell grid into `OptimizedBuffer` through `renderBefore`, so the layout can be checked in a terminal
+The layout, grid, paint, legend and renderer are renderer-agnostic on purpose: `src/tui.tsx`
+builds the frame at paint time and writes the cell grid into `OptimizedBuffer` through the
+panel box's `renderAfter` hook (a slot claim does not pick up fine-grained signal updates, so
+the frame is not a reactive text tree). The writer skips continuation cells and draws each
+whole grapheme cluster with the host's `drawText` at its grid column, so wide glyphs and
+multi-codepoint clusters keep one column per cell. The layout can be checked in a terminal
 before any plugin is installed.
 
 ## Algorithm
@@ -55,50 +74,46 @@ one wire. Cells hold a bitmask of the lines passing through them and render as t
 (`┼`, `├`, `─`, …), so crossings and junctions appear without special cases.
 
 A box grows a row for every edge that meets it, up to the height its name needs; that height is what
-lets the ports stay apart. Every dependency names its far end at both of its ends: the box that
-unblocks writes `#5▸` right after its border, on the row the wire leaves by, and the box that waits
-reads `#5▸` on the row the wire enters. Following a wire through a column of crossings is work;
-reading the number off either end is not. A dependency that skips a column is a wire too: it turns at
-a row the column leaves empty and no run of another wire uses, runs along it past the boxes it has
-nothing to do with, and turns back into the ticket it blocks. The row is the nearest such row to the
-middle of the two ports, so the wire takes the shortest route the map leaves open. Each gap between
-columns reserves the cells its own exit references need, so a number never sits on a lane.
+lets the ports stay apart. In the box level every dependency names its target at its exit: the box
+that unblocks writes `#5▸` right after its border, on the row the wire leaves by. Following a wire
+through a column of crossings is work; reading the number off its exit is not. A dependency that
+skips a column is a wire too: it turns at a row the column leaves empty and no run of another wire
+uses, runs along it past the boxes it has nothing to do with, and turns back into the ticket it
+blocks. The row is the nearest such row to the middle of the two ports, so the wire takes the
+shortest route the map leaves open. Each gap between columns reserves the cells its own exit
+references need, so a number never sits on a lane.
 
-**One map, detail by zoom.**
+**One zoomable map, mark and box levels.**
 
-- Columns are the order the work can be taken in; the mark is the state: `●` frontier, `◐` claimed, `○` blocked,
-  `✓` closed as done, `✗` closed without the work, `◆` the map itself. Selection is not a state, so
-  it gets no mark: the selected box wears the accent on a doubled frame and the selected glyph takes
-  the accent on its number.
-- From 1x the map draws each ticket as a box: the frame in the state's colour, and on the top border
-  the state, the id and the type (`✓ #4: grilling`); the body holds the name and the claim, and a
-  name is never cut — it takes the rows it needs and the box grows. The box width is set by the
-  widest top border, by two lines of an average name of the map, and by the zoom; never by a
-  particular name, so two maps read the same way and one long name does not widen a column. Below 1x
-  a ticket is one mark, and the arrows stay drawn at every level: a reader who zooms out to see the
-  whole graph still has to see who blocks whom. The wheel moves between the levels, so one mode
-  answers both "what can I take now" and "what is this".
+- Columns are the order the work can be taken in; the mark is the state: `●` frontier, `◐` claimed,
+  `○` blocked, `✓` closed as done, `✗` closed without the work, `◆` the map itself. Selection is not
+  a state, so it gets no mark: the selected box wears the accent on a doubled frame and the selected
+  glyph takes the accent on its number.
+- Below 1x a ticket is one mark and its number (`✓ #4`). From 1x up it is a box: the frame in the
+  state's colour, and on the top border the state, the id and the type (`✓ #4: grilling`); the body
+  holds the name and the claim, and a name is never cut — it takes the rows it needs and the box
+  grows. The box width is set by the widest top border, by two lines of an average name of the map,
+  and by the zoom; never by a particular name, so two maps read the same way and one long name does
+  not widen a column.
+- The arrows are drawn at every level, so a reader who zooms out to see the whole graph still sees
+  who blocks whom, and can say which ticket is which without zooming back in. Each gap widens to
+  hold one lane per edge that crosses it, so two wires do not share a cell; a dense map still pays
+  for this in crossings — 40 tickets and 55 edges is more than a grid of labels can carry — so the
+  box map is the one meant for reading and the mark map is for finding your way around. The wheel
+  moves between the levels, so one mode answers both "what can I take now" and "what is this".
 - A closed ticket goes quiet: its frame is as faint as the wires, its name is muted, and only the
   mark keeps a colour — green for done, red for dropped. Finished work stops pulling the eye while
   still saying how it ended.
-- Below 1x a ticket is one mark and its number (`✓ #4`), and the arrows stay drawn: a reader who
-  zooms out to see the whole graph still has to see who blocks whom, and be able to say which ticket
-  is which without zooming back in. Each gap widens to hold one lane per edge that crosses it, so two
-  wires do not share a cell; a dense map still pays for this in crossings — 40 tickets and 55 edges is
-  more than a grid of labels can carry — so the box map is the one meant for reading and this one for
-  finding your way around. The wheel moves between the levels, so one mode answers both "what can I
-  take now" and "what is this".
 
 ## What the frames show
 
-Every dependency is drawn once the tickets are boxes, so the whole wiring is visible without moving
-the selection: a short arrow where the columns are adjacent, and a wire that steps through the empty
+Every dependency is drawn at every zoom, so the whole wiring is visible without moving the
+selection: a short arrow where the columns are adjacent, and a wire that steps through the empty
 rows of the columns it crosses where the dependency skips a column, with the target's id on the
-source's exit and the source's id on the target's entry. At 40 tickets and about 55 edges the wires
-cross a lot — a panel of ninety cells by thirty cannot spread a wide fan without crossings — but each
-one of them stays a line of its own: `scripts/verify-wires.ts` counts the cells two wires share and
-fails when the count is not zero. A map that dense still reads better as a state grid with one detail
-opened than as one picture. The selected ticket still reads first, because its box is drawn double,
+source's exit. At 40 tickets and about 55 edges the wires cross a lot — a panel of eighty cells by
+thirty cannot spread a wide fan without crossings — but each one of them stays a line of its own:
+`scripts/verify-wires.ts` counts the cells two wires run through in the same direction and fails
+when the count is not zero. The selected ticket still reads first, because its box is drawn double,
 its own edges take the accent hue, and the view centres on it when the graph is wider than the panel.
 
 Drawing only the selected ticket's own edges was the cleaner picture, but it hid the wiring until the
@@ -111,8 +126,7 @@ The map issue was a node of its own, type `map`, connected to every ticket, beca
 belongs to it. On a real map that containment outnumbers the real dependencies: 17 lines saying
 "belongs to this map", which is true of every box on the screen and therefore says nothing. It is
 drawn as a card above the columns instead, with no column of its own and no wires, so the columns
-start at the first ticket and the picture is only the dependencies. The status counts in the header
-skip the map, which is never ready, claimed, blocked or done.
+start at the first ticket and the picture is only the dependencies.
 
 ## Fitting and clipping
 
@@ -121,28 +135,29 @@ skip the map, which is never ready, claimed, blocked or done.
   resize and on every repaint, which is what makes a fullscreen map cover the screen instead of
   stopping at a guessed 30 rows.
 - Every box of a map has the same width. It comes from the widest top border (`✓ #16: prototype`),
-  from two lines of an average name of the map, and from the zoom: the floor is the larger of the
-  first two, and each zoom step adds six columns. A name longer than the width makes its own box
-  taller, a row per line, and no name is ever cut.
+  from two lines of an average name of the map, measured in display columns, and from the
+  zoom: the floor is the larger of the first two and a readable minimum of sixteen columns,
+  and each unit of zoom above 1x adds six columns. A name longer than the width makes its own
+  box taller, a row per line, and no name is ever cut.
 - The gap between columns is travel, not style: it stays as narrow as its lanes and the exit
   reference allow, holding one lane per edge that crosses it and the `#id▸` the source writes. Each
   gap is sized on its own, so a column that unblocks one ticket sits closer to its neighbour than
   one that unblocks six: the columns keep their order and their edges, and only the distance
   between them differs.
 - A map wider or taller than the panel is not squeezed to fit: it pans, and the header
-  marks the sides where the rest of it continues (`▲▼◄►` beside the zoom factor).
+  marks the sides where the rest of it continues (`▲▼◄►` beside the zoom label).
 - Rows are dealt the same way: the stack of boxes in the tallest column sets the height, the gaps
   grow by a row or two when the panel has room, and the graph is centred in what is left.
 - An edge that skips layers crosses the columns in between at the rows they leave empty, so no box is
   ever pierced and the wire takes the shortest route the boxes allow.
-- The overview centres on the selection and clamps its offset, so a graph wider than the panel pans
+- The view centres on the selection and clamps its offset, so a graph wider than the panel pans
   with the cursor instead of being cut at the left edge.
 - An arrow key walks the map as it is drawn: the block on that side of the selection wins, a block in
   the same row or column beats a diagonal one that starts closer, and an empty side leaves the
   selection where it is rather than wrapping to the far end of the map.
-- The header is the title and the view state: the sides the map continues on and the zoom factor.
-  Counts left it because the card already names every state and a second key across the top competed
-  with the map for the first thing the eye lands on.
+- The header is the title and the view state: the sides the map continues on and the zoom factor,
+  left out at the default 1x. It carries no status counts: the card already names every state and
+  a second key across the top would compete with the map for the first thing the eye lands on.
 - The key is a small card in the bottom-right corner, one state per row, drawn last so it sits on top
   of the map. Each row copies the block it names: the mark takes the colour the map paints that mark,
   and the word takes the colour of the block's frame, so a finished ticket reads as quietly here as on
@@ -155,10 +170,33 @@ skip the map, which is never ready, claimed, blocked or done.
 - Boxes erase their own interior before their title is drawn, which is what keeps edges from showing
   through a node (the quirk recorded in #2).
 
-## Left for the ticket that owns it
+## Where the map comes from
 
-- The glyph vocabulary is settled in [#6](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/6);
-  the zoom levels now decide between a glyph and a titled box.
-- Real data instead of the synthetic map: [#4](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/4)
-  settled the source layer, the fetcher is not written yet.
+`src/source/github.ts` reads a wayfinder map from GitHub through the `gh` CLI, which owns the
+credentials: the panel never holds a token. `loadGithubMap` finds the repository and the open issue
+labelled `wayfinder:map`, then makes one `gh api graphql` request per refresh. The request returns
+the map issue and its first page of sub-issues with state, `stateReason`, labels, assignee and
+`blockedBy` dependencies. `parseGithubMap` turns the decoded payload into a `MapGraph` with no `gh`,
+network or repository behind it, so fixture checks can pin what the parser does.
+
+- **Types.** A `wayfinder:<type>` label sets the ticket type (`research`, `prototype`, `grilling`,
+  `task`). A sub-issue with no valid type label is skipped with a warning naming its issue number;
+  labels that do not match the `wayfinder:` prefix or name an unknown type are ignored, never
+  guessed.
+- **Closure.** A closed ticket is done by default; GitHub's `stateReason: NOT_PLANNED` makes it
+  dropped, and the `wayfinder:cancelled` label overrides the outcome to dropped.
+- **Map body.** `parseSections` and `bullets` in `src/map.ts` split the map issue body into its
+  `## Section` parts: destination, notes, decisions so far, fog (not yet specified) and out of
+  scope. They stay on the map graph; the frame does not draw them.
+- **Warnings.** The query asks for `totalCount` beside the nodes of sub-issues, labels, assignees
+  and blockers. When the returned node count is smaller than `totalCount`, the parser adds a
+  warning naming the issue and collection (for example `#12 labels truncated: 20 of 23 returned`).
+  There is no automatic pagination: refresh stays one request per cycle. Source warnings ride on the
+  map ticket's `warnings`, which `layoutGraph` collects into the layout warnings; the frame's
+  warning row shows the first one, and the graph keeps the full list for diagnostics.
+
+## Related tickets
+
+- Glyph vocabulary: [#6](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/6).
+- GitHub source: [#4](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/4).
 - Keys, focus and refresh: [#7](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/7).

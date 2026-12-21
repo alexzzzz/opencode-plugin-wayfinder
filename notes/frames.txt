@@ -1,6 +1,6 @@
 
 === glyphs · panel 80x30 · 0.5x ===
- wayfinder map · opencode-plugin-wayfinder                               ► 0.5x
+ wayfinder map · @alexzzzz/opencode-wayfinder-plugin                     ► 0.5x
 
 
 
@@ -32,7 +32,7 @@
  wheel zoom  drag pans  enter open  q close
 
 === glyphs · fullscreen 150x45 · 0.75x ===
- wayfinder map · opencode-plugin-wayfinder                                                                                                      0.75x
+ wayfinder map · @alexzzzz/opencode-wayfinder-plugin                                                                                            0.75x
 
 
 
@@ -79,12 +79,13 @@
  wheel zoom  drag pans  enter open  q close
 
 === boxes · panel 80x30 · 1x ===
- wayfinder map · opencode-plugin-wayfinder                                  ▼◄►
+ wayfinder map · @alexzzzz/opencode-wayfinder-plugin                        ▼◄►
 
 01: map───────┐
 inder map ·   │
-code-plugin-w │
-nder          │
+xzzzz/opencod │
+yfinder-plugi │
+              │
 ──────────────┘
 
 02: research──┐               ┌─● t005: prototype─┐                    ┌─○ t013:
@@ -98,25 +99,24 @@ source layer  ├t008▸────┼──┐  ║ Graph layout in a ║     
               ├t009▸─┼─┐└──┼─▸╢ @alexzzzz         ╟t012▸────┐          │ zoom
 ──────────────┘      │ │   │  ║                   ╟t015▸───┐└─────────▸┤
                      │ │   │  ║                   ╟t014▸───┼────────┐  │
-04: grilling──┐      │ │   │  ╚═══════════════════╝        │        │  │
-et identity   ├t007▸─┼┐│   │                               │     ┌────────────┐
-              ├t010▸─┼┼┼─┐ │  ┌─● t008: task──────┐        │     │   selected │
-              ├t011▸─┼┼┼─┼┐└─▸┤ Issue fetcher     ├t016▸───┼─┐   │ ● ready    │
-──────────────┘      │││ ││   │ over GraphQL      │        └─┼───│ ◐ claimed  │
-                     │││ ││   └───────────────────┘          │   │ ○ blocked  │
-                     │││ ││                                  │   │ ✓ done     │
-                     │││ ││   ┌─● t007: task──────┐          │   │ ✗ dropped  │
-                     └┼┼─┼┼──▸┤ Section parser    ├t017▸─────┼┐  │ ◆ map      │
+04: grilling──┐      │ │   │  ╚═══════════════════╝        │     ┌────────────┐
+et identity   ├t007▸─┼┐│   │                               │     │   selected │
+              ├t010▸─┼┼┼─┐ │  ┌─● t008: task──────┐        │     │ ● ready    │
+              ├t011▸─┼┼┼─┼┐└─▸┤ Issue fetcher     ├t016▸───┼─┐   │ ◐ claimed  │
+──────────────┘      │││ ││   │ over GraphQL      │        └─┼───│ ○ blocked  │
+                     │││ ││   └───────────────────┘          │   │ ✓ done     │
+                     │││ ││                                  │   │ ✗ dropped  │
+                     │││ ││   ┌─● t007: task──────┐          │   │ ◆ map      │
                                                                  └────────────┘
  wheel zoom  drag pans  enter open  q close
 
 === boxes · panel 80x30 · 1.5x ===
- wayfinder map · opencode-plugin-wayfinder                             ▼◄► 1.5x
+ wayfinder map · @alexzzzz/opencode-wayfinder-plugin                   ▼◄► 1.5x
 
 ap──────────┐
  map ·      │
-plugin-wayf │
-            │
+/opencode-w │
+plugin      │
 ────────────┘
 
 esearch─────┐               ┌─● t005: prototype────┐                    ┌─○ t013
@@ -143,11 +143,12 @@ entity      ├t007▸─┼┐│   │                                  │   
  wheel zoom  drag pans  enter open  q close
 
 === boxes · panel 80x30 · 3x ===
- wayfinder map · opencode-plugin-wayfinder                               ▼◄► 3x
+ wayfinder map · @alexzzzz/opencode-wayfinder-plugin                     ▼◄► 3x
 
 ────────┐
         │
-der     │
+finder- │
+        │
 ────────┘
 
 ────────┐               ┌─● t005: prototype─────────────┐                    ┌─○
@@ -162,25 +163,24 @@ ives    ├t006▸────┐     │ Theme tokens for status       ├t013�
                │ │   │  ║                               ╟t014▸───┼───────┐└─▸┤
 ────────┐      │ │   │  ╚═══════════════════════════════╝        │       │   │
         ├t007▸─┼┐│   │                                           │       │   │
-        ├t010▸─┼┼┼─┐ │  ┌─● t008: task──────────────────┐        │       │   └──
-        ├t011▸─┼┼┼─┼┐└─▸┤ Issue fetcher over GraphQL    ├t016▸───┌────────────┐
-────────┘      │││ ││   └───────────────────────────────┘        │   selected │
-               │││ ││                                            │ ● ready    │
-               │││ ││   ┌─● t007: task──────────────────┐        │ ◐ claimed  │
-               └┼┼─┼┼──▸┤ Section parser for map.md     ├t017▸───│ ○ blocked  │
-                └┼─┼┼──▸┤                               ├t018▸───│ ✓ done     │
-                 │ ││   └───────────────────────────────┘        │ ✗ dropped  │
-                 │ ││                                            │ ◆ map      │
+        ├t010▸─┼┼┼─┐ │  ┌─● t008: task──────────────────┐        ┌────────────┐
+        ├t011▸─┼┼┼─┼┐└─▸┤ Issue fetcher over GraphQL    ├t016▸───│   selected │
+────────┘      │││ ││   └───────────────────────────────┘        │ ● ready    │
+               │││ ││                                            │ ◐ claimed  │
+               │││ ││   ┌─● t007: task──────────────────┐        │ ○ blocked  │
+               └┼┼─┼┼──▸┤ Section parser for map.md     ├t017▸───│ ✓ done     │
+                └┼─┼┼──▸┤                               ├t018▸───│ ✗ dropped  │
+                 │ ││   └───────────────────────────────┘        │ ◆ map      │
                                                                  └────────────┘
  wheel zoom  drag pans  enter open  q close
 
 === boxes · fullscreen 150x45 · 2x ===
- wayfinder map · opencode-plugin-wayfinder                                                                                                      ▼► 2x
+ wayfinder map · @alexzzzz/opencode-wayfinder-plugin                                                                                            ▼► 2x
 
 ┌─◆ m001: map─────────────┐
 │ wayfinder map ·         │
-│ opencode-plugin-wayfind │
-│ er                      │
+│ @alexzzzz/opencode-wayf │
+│ inder-plugin            │
 └─────────────────────────┘
 
 ┌─✓ t002: research────────┐               ┌─● t005: prototype───────┐                    ┌─○ t013: prototype───────┐                        ┌─○ t020:
