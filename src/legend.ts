@@ -77,7 +77,7 @@ export function drawLegend(frame: Frame, legend: Legend): (Rect & { entries: Leg
   const top = bottom - legend.height + 1;
 
   for (let y = top; y <= bottom; y++) {
-    for (let x = left; x < frame.width; x++) frame.put(x, y, " ");
+    for (let x = left; x < left + width; x++) frame.put(x, y, " ");
   }
   frame.runs(left, top, [[`┌${"─".repeat(width - 2)}┐`, "settled"]]);
   frame.runs(left, bottom, [[`└${"─".repeat(width - 2)}┘`, "settled"]]);
@@ -88,5 +88,5 @@ export function drawLegend(frame: Frame, legend: Legend): (Rect & { entries: Leg
   legend.entries.forEach(({ mark, word, role, wordRole }, index) => {
     frame.runs(left + 2, top + 1 + index, [[`${mark} `, role], [word, wordRole]], width - 4);
   });
-  return { x: left, y: top, width: frame.width - left, height: legend.height, entries: legend.entries };
+  return { x: left, y: top, width, height: legend.height, entries: legend.entries };
 }

@@ -6,10 +6,10 @@
  * - the hits name the cells the map draws, and the pointer's ticket stays put.
  */
 
-import { frontierOf, layoutGraph, shortId, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
+import { cellsOf, frontierOf, layoutGraph, shortId, GLYPH_LAYOUT, type LayoutEdge, type Ticket } from "../src/layout.ts";
 import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
 import { scalePan } from "../src/pan.ts";
-import { paintMap, type Painting, type ViewOptions } from "../src/render.ts";
+import { inLegend, paintMap, type Painting, type ViewOptions } from "../src/render.ts";
 import { displayWidth } from "../src/width.ts";
 import { mapFrame } from "./frame.ts";
 import { compensation, zoomAt } from "../src/view.ts";
@@ -63,6 +63,70 @@ const mapGlyphs = (frame: string, hits: readonly { x: number; y: number }[]) =>
 /** The right edge the map reaches, ignoring the legend that sits in the corner. */
 const widest = (hits: readonly { x: number; w: number }[]) => Math.max(...hits.map((hit) => hit.x + hit.w));
 
+/** Where a glyph-level edge's arrowhead belongs: the target's port cell, moved into panel cells. */
+function visibleArrowEdges(painting: Painting): { edge: LayoutEdge; x: number; y: number }[] {
+  const visible: { edge: LayoutEdge; x: number; y: number }[] = [];
+  for (const edge of painting.layout.edges) {
+    const port = edge.points[edge.points.length - 1]!;
+    const x = port.x + painting.dx;
+    const y = port.y + painting.dy;
+    if (x < 0 || x >= painting.options.width || y < 2 || y >= 2 + painting.area) continue;
+    if (inLegend(painting, x, y)) continue;
+    visible.push({ edge, x, y });
+  }
+  return visible;
+}
+
+/** The colour the painting gave an edge, read from its own wire cells and never re-derived. */
+function paintedEdgeRole(painting: Painting, edge: LayoutEdge): "focus" | "edge" | undefined {
+  const counts = new Map<"focus" | "edge", number>();
+  for (const key of cellsOf(edge.points).keys()) {
+    const [px, py] = key.split(",").map(Number);
+    const x = px! + painting.dx;
+    const y = py! + painting.dy;
+    if (x < 0 || x >= painting.options.width || y < 2 || y >= 2 + painting.area) continue;
+    if (inLegend(painting, x, y)) continue;
+    if (painting.hits.some((hit) => x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h)) continue;
+    const role = painting.roles[y]?.[x];
+    if (role === "focus" || role === "edge") counts.set(role, (counts.get(role) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+/** Visible mark-level edges that do not end in an arrowhead of their role. */
+function missingGlyphArrows(paintings: readonly Painting[]): string[] {
+  const missing: string[] = [];
+  for (const painting of paintings) {
+    for (const { edge, x, y } of visibleArrowEdges(painting)) {
+      const want = paintedEdgeRole(painting, edge);
+      const cell = painting.cells[y]?.[x] ?? " ";
+      const role = painting.roles[y]?.[x] ?? "none";
+      if (cell !== "▸" || role !== want) {
+        missing.push(`${edge.from}>${edge.to}@${x},${y} ${cell}/${role} want ▸/${want ?? "none"}`);
+      }
+    }
+  }
+  return missing;
+}
+
+/** Mark-level tickets whose mark or id was painted over. */
+function brokenTicketMarks(paintings: readonly Painting[]): string[] {
+  const broken: string[] = [];
+  for (const painting of paintings) {
+    for (const hit of painting.hits) {
+      const card = painting.legend;
+      if (hit.y < 2 || hit.y >= 2 + painting.area || hit.x < 0 || hit.x + hit.w > painting.options.width) continue;
+      if (inLegend(painting, hit.x, hit.y)) continue;
+      if (card && hit.x < card.x + card.width && hit.x + hit.w > card.x && hit.y < card.y + card.height && hit.y + hit.h > card.y) continue;
+      const mark = painting.cells[hit.y]?.[hit.x] ?? " ";
+      const row = painting.cells[hit.y]?.slice(hit.x, hit.x + hit.w).join("") ?? "";
+      if (!/[●○◐✓✗◆]/.test(mark)) broken.push(`${hit.id} mark@${hit.x},${hit.y}=${JSON.stringify(mark)}`);
+      if (!row.includes(shortId(hit.id))) broken.push(`${hit.id} id lost@${hit.x},${hit.y}`);
+    }
+  }
+  return broken;
+}
+
 const plain = painted(options);
 const unzoomed = painted({ ...options, zoom: 1 });
 check("zoom 1 draws the same frame as no zoom at all", plain.frame === unzoomed.frame);
@@ -111,6 +175,145 @@ for (const { frame, hits } of glyphFrames) {
   });
 }
 check(`every glyph arrow touches its ticket (${loose.slice(0, 3).join(", ") || "none"})`, loose.length === 0);
+
+// Every visible routed edge at the mark levels ends in an arrowhead of its role in the
+// target port cell, whether the wire arrives from the left or descends vertically. The
+// check reads the painted cells and roles through the painting and its layout.
+const glyphMisses = missingGlyphArrows(glyphFrames.map((entry) => entry.painting));
+check(
+  `every visible glyph edge has its arrowhead in its role colour (${glyphMisses.slice(0, 3).join("; ") || "none"})`,
+  glyphMisses.length === 0,
+);
+
+// The audit's reproduction: two blockers enter one ticket and one wire descends vertically
+// into the second port cell. Both entries carry an arrowhead at both mark zooms.
+const fourTickets: Ticket[] = [
+  { id: "gh:1", title: "Map", type: "map", status: "open", blockedBy: [] },
+  { id: "gh:100", title: "Ticket 0", type: "research", status: "open", blockedBy: [] },
+  { id: "gh:101", title: "Ticket 1", type: "grilling", status: "open", blockedBy: [] },
+  { id: "gh:102", title: "Ticket 2", type: "task", status: "open", blockedBy: ["gh:100", "gh:101"] },
+  { id: "gh:103", title: "Ticket 3", type: "research", status: "open", blockedBy: ["gh:100", "gh:101"] },
+];
+const fourPaintings = [0.5, 0.75].map((zoom) =>
+  paintMap(fourTickets, { width: 120, height: 30, title: "small", selected: "gh:100", zoom }),
+);
+const fourEntries = fourPaintings.map((painting) => {
+  const incoming = painting.layout.edges.filter((edge) => edge.to === "gh:102");
+  return incoming.map((edge) => {
+    const port = edge.points[edge.points.length - 1]!;
+    const x = port.x + painting.dx;
+    const y = port.y + painting.dy;
+    return {
+      edge,
+      x,
+      y,
+      cell: painting.cells[y]?.[x] ?? " ",
+      role: painting.roles[y]?.[x] ?? "none",
+      want: paintedEdgeRole(painting, edge),
+      vertical: edge.points[edge.points.length - 2]!.x === port.x,
+    };
+  });
+});
+const fourMissing = fourEntries.flatMap((entries) =>
+  entries
+    .filter((entry) => entry.cell !== "▸" || entry.role !== entry.want)
+    .map((entry) => `${entry.edge.from}>gh:102@${entry.x},${entry.y} ${entry.cell}/${entry.role} want ▸/${entry.want}`),
+);
+check(
+  `the four-ticket reproduction draws an arrowhead on both entries into the blocked ticket (${fourMissing.slice(0, 3).join("; ") || "none"})`,
+  fourEntries.every((entries) => entries.length === 2) && fourMissing.length === 0,
+);
+check(
+  "the four-ticket reproduction still has a wire entering the port vertically",
+  fourEntries.some((entries) => entries.some((entry) => entry.vertical)),
+);
+const fourMisses = missingGlyphArrows(fourPaintings);
+check(
+  `every visible edge of the four-ticket reproduction has its arrowhead (${fourMisses.slice(0, 3).join("; ") || "none"})`,
+  fourMisses.length === 0,
+);
+
+// A deterministic sampled dense map with vertical entries must miss no arrowhead at either
+// mark zoom.
+function sampledDenseGraph(seed: number, count: number, density: number): Ticket[] {
+  let state = seed;
+  const rnd = () => {
+    state = (state * 1103515245 + 12345) & 0x7fffffff;
+    return state / 0x7fffffff;
+  };
+  const types: Ticket["type"][] = ["research", "prototype", "grilling", "task"];
+  const out: Ticket[] = [{ id: "gh:1", title: "The map", type: "map", status: "open", blockedBy: [] }];
+  for (let i = 0; i < count; i++) {
+    const blockedBy: string[] = [];
+    for (let j = 0; j < i; j++) if (rnd() < density) blockedBy.push(`gh:${100 + j}`);
+    out.push({
+      id: `gh:${100 + i}`,
+      title: `Ticket ${i} with a title`,
+      type: types[Math.floor(rnd() * types.length)]!,
+      status: "open",
+      blockedBy,
+    });
+  }
+  return out;
+}
+const denseMap = sampledDenseGraph(159, 12, 0.35);
+const densePaintings = [0.5, 0.75].map((zoom) =>
+  paintMap(denseMap, { width: 400, height: 60, title: "dense sample", selected: "gh:100", zoom }),
+);
+const denseVisible = densePaintings.reduce((sum, painting) => sum + visibleArrowEdges(painting).length, 0);
+const denseMissed = missingGlyphArrows(densePaintings);
+check(
+  `the sampled dense map reports zero missing arrowheads at 0.5x and 0.75x (${denseVisible} visible edges, ${denseMissed.slice(0, 3).join("; ") || "none"})`,
+  denseVisible >= 20 && denseMissed.length === 0,
+);
+
+// A port cell a wire crosses perpendicularly holds a junction glyph; an arrowhead must not
+// replace it, because the crossing wire would be cut. The fixture paints at least one such
+// junction at a mark port, and every visible port cell is either its arrowhead or that
+// junction glyph.
+const junctionPaintings = [0.5, 0.75].map((zoom) =>
+  paintMap(sampledDenseGraph(268, 9, 0.4), { width: 160, height: 50, title: "junction sample", selected: "gh:100", zoom }),
+);
+const junctionPorts = junctionPaintings.flatMap((painting) =>
+  visibleArrowEdges(painting).map(({ edge, x, y }) => ({
+    edge,
+    x,
+    y,
+    cell: painting.cells[y]?.[x] ?? " ",
+  })),
+);
+const junctionGlyphs = junctionPorts.filter((entry) => /[├┤┬┴┼]/.test(entry.cell));
+check(
+  `a junction at a mark port cell keeps its glyph instead of taking an arrowhead (${junctionGlyphs.map((entry) => `${entry.edge.from}>${entry.edge.to}@${entry.x},${entry.y}=${entry.cell}`).join(", ") || "none"})`,
+  junctionGlyphs.length > 0 &&
+    junctionPorts.every((entry) => entry.cell === "▸" || /[├┤┬┴┼]/.test(entry.cell)),
+);
+
+// Every mark-level painting keeps each visible ticket's mark and id, and no arrowhead lands
+// inside a ticket's rectangle.
+const glyphPaintings = [
+  ...glyphFrames.map((entry) => entry.painting),
+  ...fourPaintings,
+  ...densePaintings,
+  ...junctionPaintings,
+];
+const brokenMarks = brokenTicketMarks(glyphPaintings);
+check(
+  `mark-level arrowheads leave every ticket mark and id intact (${brokenMarks.slice(0, 3).join("; ") || "none"})`,
+  brokenMarks.length === 0,
+);
+const arrowOnTicket: string[] = [];
+for (const painting of glyphPaintings) {
+  for (const { edge, x, y } of visibleArrowEdges(painting)) {
+    const hit = painting.hits.find((candidate) => x >= candidate.x && x < candidate.x + candidate.w && y >= candidate.y && y < candidate.y + candidate.h);
+    if (hit) arrowOnTicket.push(`${edge.to}@${x},${y} in ${hit.id}`);
+  }
+}
+check(
+  `glyph arrowheads never land on a ticket mark or id (${arrowOnTicket.slice(0, 3).join("; ") || "none"})`,
+  arrowOnTicket.length === 0,
+);
+
 check(
   `each glyph step tightens (${glyphFrames.map((entry) => widest(entry.hits)).join(" > ")})`,
   widest(glyphFrames[0]!.hits) < widest(glyphFrames[1]!.hits),

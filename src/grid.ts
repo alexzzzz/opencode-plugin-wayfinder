@@ -5,7 +5,7 @@
  * the grid can be read and checked without a map.
  */
 
-import { clusterWidth, displayWidth, graphemes } from "./width.ts";
+import { cleanText, clusterWidth, displayWidth, graphemes } from "./width.ts";
 
 export { clusterWidth, displayWidth, graphemes };
 
@@ -126,6 +126,8 @@ export class Frame {
    */
   put(x: number, y: number, ch: string, role: Role = "chrome") {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height || y >= this.limit) return;
+    ch = cleanText(ch);
+    if (!ch) return;
     const width = clusterWidth(ch);
     if (width === 0) return;
     if (width === 2) {
@@ -285,6 +287,7 @@ export class Frame {
 
 export function clip(value: string, width: number): string {
   if (width <= 0) return "";
+  value = cleanText(value);
   if (displayWidth(value) <= width) return value;
   if (width === 1) return "…";
   let out = "";
@@ -306,6 +309,7 @@ export function clip(value: string, width: number): string {
  */
 export function wrap(value: string, width: number): string[] {
   if (width <= 0) return [];
+  value = cleanText(value);
   const lines: string[] = [];
   let line = "";
   const flush = () => {

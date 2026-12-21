@@ -8,6 +8,9 @@
  */
 
 import { DOUBLE_CLICK_MS, resolveClick, type Click, type Press } from "../src/click.ts";
+import { legendEdgeProbe, legendEdgeProblems } from "./legend-edge.ts";
+import { paintMap } from "../src/render.ts";
+import type { Ticket } from "../src/layout.ts";
 
 let failures = 0;
 const check = (label: string, ok: boolean) => {
@@ -70,6 +73,20 @@ for (const release of releases) {
   last = resolveClick(undefined, last, 2000).last;
 }
 check(`duplicates do not break a real double click (got ${outcomes.map((id) => id ?? "-").join(", ")})`, outcomes[0] === undefined && outcomes[1] === "t9" && outcomes[2] === undefined);
+
+// At the panel edge the legend card is chrome, but the last column beside it is empty map
+// space: a press there clears the selection, while a press on the card keeps it and opens
+// nothing.
+const edgeTickets: Ticket[] = [{ id: "t1", title: "Ready", type: "task", status: "open", blockedBy: [] }];
+const edgeView = { width: 40, height: 24, title: "click check", selected: "t1", zoom: 1 };
+const edgePainting = paintMap(edgeTickets, edgeView);
+const edgeProblems = edgePainting.legend
+  ? legendEdgeProblems(legendEdgeProbe(edgePainting, first.last, 1500))
+  : ["the click fixture has no legend card"];
+check(
+  `the last column beside the legend is empty map space that clears the selection, while the card itself is chrome (${edgeProblems.slice(0, 2).join("; ") || "clean"})`,
+  edgeProblems.length === 0,
+);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

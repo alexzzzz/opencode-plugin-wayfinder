@@ -132,6 +132,8 @@ export interface Layout {
   layers: LayoutNode[][];
   width: number;
   height: number;
+  /** Dependencies omitted by the router because their blocker is not in an earlier column. */
+  omittedDependencies: Array<{ from: string; to: string }>;
   warnings: string[];
 }
 
@@ -280,7 +282,24 @@ interface Columns {
   crossingCount: Map<number, number>;
   /** How wide the exit reference leaving through column `gap` is, in cells. */
   exitLead: Map<number, number>;
+  /** Work dependencies omitted because the blocker sits in the same or a later column. */
+  omittedDependencies: Array<{ from: string; to: string }>;
   warnings: string[];
+}
+
+/**
+ * How the wire router treats a dependency from `blockerId` to `ticketId`, from the
+ * columns alone. A dependency is drawn only when its blocker is another ticket in a
+ * strictly earlier column; one whose blocker sits in the same or a later column is
+ * omitted and named in a warning; an unknown blocker or a self-blocker keeps its
+ * existing warning and is not routed.
+ */
+function dependencyPlacement(layerOf: Map<string, number>, blockerId: string, ticketId: string): "draw" | "omit" | "skip" {
+  if (blockerId === ticketId) return "skip";
+  const from = layerOf.get(blockerId);
+  const to = layerOf.get(ticketId);
+  if (from === undefined || to === undefined) return "skip";
+  return from < to ? "draw" : "omit";
 }
 
 /**
@@ -304,6 +323,18 @@ function columnsOf(tickets: Ticket[]): Columns {
   const workById = new Map(work.map((ticket) => [ticket.id, ticket]));
 
   const layerOf = assignLayers(workById, warnings);
+  // A cycle is tolerated by layering, but the wire router draws only a dependency whose
+  // blocker sits in an earlier column. Every other dependency is omitted before crossings,
+  // lanes, port runs and routes are computed, and named in a warning so an arrow never
+  // disappears silently. A self-blocker or unknown blocker keeps its existing warning.
+  const omittedDependencies: Array<{ from: string; to: string }> = [];
+  for (const ticket of work) {
+    for (const blockerId of upstreamOf(ticket)) {
+      if (dependencyPlacement(layerOf, blockerId, ticket.id) !== "omit") continue;
+      omittedDependencies.push({ from: blockerId, to: ticket.id });
+      warnings.push(`cycle: ${blockerId} -> ${ticket.id} dependency is not drawn`);
+    }
+  }
   const layerCount = Math.max(0, ...layerOf.values());
   const layers = orderLayers(workById, layerOf, layerCount);
 
@@ -316,8 +347,8 @@ function columnsOf(tickets: Ticket[]): Columns {
   for (const ticket of work) {
     const to = layerOf.get(ticket.id)!;
     for (const blockerId of upstreamOf(ticket)) {
-      const from = layerOf.get(blockerId);
-      if (from === undefined || from >= to) continue;
+      if (dependencyPlacement(layerOf, blockerId, ticket.id) !== "draw") continue;
+      const from = layerOf.get(blockerId)!;
       for (let gap = from; gap < to; gap++) crossingCount.set(gap, (crossingCount.get(gap) ?? 0) + 1);
       // The box that unblocks writes the target's id on its exit (`#397▸`), so the first
       // gap of every wire holds one reference, as wide as the id it names.
@@ -325,7 +356,7 @@ function columnsOf(tickets: Ticket[]): Columns {
     }
   }
 
-  return { banner, work, workById, layerOf, layers, crossingCount, exitLead, warnings };
+  return { banner, work, workById, layerOf, layers, crossingCount, exitLead, omittedDependencies, warnings };
 }
 
 /**
@@ -339,10 +370,13 @@ export function measureColumns(tickets: Ticket[]): { layers: string[][]; warning
 
 export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const columns = columnsOf(tickets);
-  const { banner, workById, layers, crossingCount, exitLead } = columns;
+  const { banner, workById, layerOf, layers, crossingCount, exitLead, omittedDependencies } = columns;
   const baseWarnings = columns.warnings;
   const bordered = options.bordered ?? options.nodeW > 1;
   const inset = bordered ? 0 : 1;
+  /** A dependency is drawn only when its blocker sits in a strictly earlier column. */
+  const drawable = (blockerId: string, ticketId: string) =>
+    dependencyPlacement(layerOf, blockerId, ticketId) === "draw";
 
   // A borderless node is one row of text with one port cell per side, so it grows rows to
   // hold one port per edge, exactly like a box grows for its ports. The label stays on the
@@ -353,7 +387,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     for (const id of workById.keys()) counts.set(id, { in: 0, out: 0 });
     for (const ticket of workById.values()) {
       for (const blockerId of upstreamOf(ticket)) {
-        if (blockerId === ticket.id || !workById.has(blockerId)) continue;
+        if (!drawable(blockerId, ticket.id)) continue;
         counts.get(ticket.id)!.in++;
         counts.get(blockerId)!.out++;
       }
@@ -464,8 +498,9 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     for (const node of nodes) {
       if (node.layer < 0) continue;
       for (const blockerId of upstreamOf(workById.get(node.id)!)) {
+        if (!drawable(blockerId, node.id)) continue;
         const blocker = byId.get(blockerId);
-        if (!blocker || blocker.layer < 0 || blocker === node) continue;
+        if (!blocker || blocker.layer < 0) continue;
         incoming.set(node.id, [...(incoming.get(node.id) ?? []), blocker]);
         outgoing.set(blocker.id, [...(outgoing.get(blocker.id) ?? []), node]);
       }
@@ -503,8 +538,9 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     for (const node of nodes) {
       if (node.layer < 0) continue;
       for (const blockerId of upstreamOf(workById.get(node.id)!)) {
+        if (!drawable(blockerId, node.id)) continue;
         const blocker = byId.get(blockerId);
-        if (!blocker || blocker.layer < 0 || blocker === node) continue;
+        if (!blocker || blocker.layer < 0) continue;
         routes.push({ key: `${blocker.id}>${node.id}`, blocker, node, out: exitOf(blocker, node), port: portOf(node, blocker) });
       }
     }
@@ -643,8 +679,10 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       reserved.push({ key: route.key, y: route.out.y, from: Math.min(route.out.x, exitLane), to: Math.max(route.out.x, exitLane) });
       reserved.push({ key: route.key, y: route.port.y, from: Math.min(entryLane, route.port.x), to: Math.max(entryLane, route.port.x) });
     }
-    // A wire that finds no free row anywhere goes under the map, and the map grows a row to
-    // hold it rather than share a cell.
+    // A wire that cannot bend through the existing rows goes under the map, and the map
+    // grows a row to hold it rather than share a cell or widen a gap forever. Both a jump
+    // and a short wire whose bend runs out of rows use the same bounded budget below the
+    // current bottom.
     let grownTo = height;
     const rowsNear = (near: number, column?: number): number[] => {
       const spans = column === undefined ? [] : (columnSpans.get(column) ?? []);
@@ -693,47 +731,62 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     ];
     const bend = (route: Route, gap: number, lane: number): Point[] | undefined => {
       const columns = columnsFor(gap);
-      const rows = rowsNear((route.out.y + route.port.y) / 2);
-      for (const column of columns) {
-        const shifted = [route.out, { x: column, y: route.out.y }, { x: column, y: route.port.y }, route.port];
-        if (free(shifted, route)) return shifted;
-        for (const row of rows) {
-          const points = rowDetour(route, lane, column, row);
-          if (free(points, route)) return points;
+      const tryRows = (candidates: number[], grown: boolean, includeShifted: boolean): Point[] | undefined => {
+        const accept = (points: Point[], row: number): boolean => {
+          if (!free(points, route)) return false;
+          if (grown) grownTo = Math.max(grownTo, row + 1);
+          return true;
+        };
+        for (const column of columns) {
+          if (includeShifted) {
+            const shifted = [route.out, { x: column, y: route.out.y }, { x: column, y: route.port.y }, route.port];
+            if (free(shifted, route)) return shifted;
+          }
+          for (const row of candidates) {
+            const points = rowDetour(route, lane, column, row);
+            if (accept(points, row)) return points;
+          }
         }
-      }
-      for (const entry of columns) {
-        for (const row of rows) {
-          const points = laneDetour(route, lane, entry, row);
-          if (free(points, route)) return points;
-        }
-      }
-      for (const exit of columns) {
         for (const entry of columns) {
-          if (entry === exit) continue;
-          for (const row of rows) {
-            const points = around(route, exit, entry, row);
-            if (free(points, route)) return points;
+          for (const row of candidates) {
+            const points = laneDetour(route, lane, entry, row);
+            if (accept(points, row)) return points;
           }
         }
-      }
-      // A glyph's port sits in the gap itself, so a wire blocked on its port row can leave
-      // vertically first and turn out onto a free row, then come into its target's row.
-      if (!bordered) {
-        for (const row of rows) {
-          for (const entry of [...columns, lane]) {
-            const points = [
-              route.out,
-              { x: route.out.x, y: row },
-              { x: entry, y: row },
-              { x: entry, y: route.port.y },
-              route.port,
-            ];
-            if (free(points, route)) return points;
+        for (const exit of columns) {
+          for (const entry of columns) {
+            if (entry === exit) continue;
+            for (const row of candidates) {
+              const points = around(route, exit, entry, row);
+              if (accept(points, row)) return points;
+            }
           }
         }
-      }
-      return undefined;
+        // A glyph's port sits in the gap itself, so a wire blocked on its port row can leave
+        // vertically first and turn out onto a free row, then come into its target's row.
+        if (!bordered) {
+          for (const row of candidates) {
+            for (const entry of [...columns, lane]) {
+              const points = [
+                route.out,
+                { x: route.out.x, y: row },
+                { x: entry, y: row },
+                { x: entry, y: route.port.y },
+                route.port,
+              ];
+              if (accept(points, row)) return points;
+            }
+          }
+        }
+        return undefined;
+      };
+      // Existing rows and columns first; only when none is free, try free rows below the
+      // current map bottom within the router's bounded growth budget, raising the map's
+      // grown height when one is accepted.
+      const existing = tryRows(rowsNear((route.out.y + route.port.y) / 2), false, true);
+      if (existing !== undefined) return existing;
+      const grownRows = Array.from({ length: MAX_GROWN_ROWS }, (_, offset) => grownTo + offset);
+      return tryRows(grownRows, true, false);
     };
 
     // Short wires first: they are the ones that read best straight, and a wire that skips
@@ -851,6 +904,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
         layers: layers.map((ids) => ids.map((id) => byId.get(id)!)),
         width,
         height: Math.max(height, grownTo),
+        omittedDependencies,
         warnings,
       },
       failed: [...failedGaps],

@@ -9,6 +9,7 @@
  */
 
 import { clip, wrap } from "../src/grid.ts";
+import { leakedControls } from "./controls.ts";
 import { paintMap } from "../src/render.ts";
 import { paintCells } from "../src/paint.ts";
 import { clusterWidth, displayWidth, graphemes } from "../src/width.ts";
@@ -333,6 +334,7 @@ interface HostCell {
 
 class FakeHost {
   readonly cells: HostCell[][];
+  readonly drawn: string[] = [];
 
   constructor(
     readonly width: number,
@@ -344,6 +346,7 @@ class FakeHost {
   }
 
   drawText(text: string, x: number, y: number, fg: string, bg: string) {
+    this.drawn.push(text);
     const row = this.cells[y];
     if (!row || x < 0 || x >= this.width) return;
     const span = displayWidth(text);
@@ -416,6 +419,74 @@ check(`the panel paint seam keeps every host row within the panel width (${hostR
 check(`the panel paint seam never emits a continuation cell (${hostContinuationProblems.slice(0, 3).join("; ") || "clean"})`, hostContinuationProblems.length === 0);
 check(`the panel paint seam emits multi-codepoint clusters whole (${hostClusterProblems.slice(0, 3).join("; ") || "whole"})`, hostClusterProblems.length === 0);
 check(`the panel paint seam preserves each cell's colours and role (${hostColorProblems.slice(0, 3).join("; ") || "preserved"})`, hostColorProblems.length === 0);
+
+// Issue text carrying terminal control characters is cleaned at the frame boundary:
+// none of the dropped fixture characters reaches a painted cell, row or host paint call,
+// the frame, box borders, widths and line layout match literal cleaned fixtures, and
+// ordinary wide, joined, variation-selector and combining clusters stay whole beside them.
+const dirtyMapTitle = `地图 \x1b[31mMap\x07\n\t\u202Eover\u2066ride\u2069 🚀`;
+const dirtyTitle = `\x1b[2J中文字符 🚀\x07\n\t\u202E ${FAMILY} cafe${COMBINING} ⚠️\u007F\u0085`;
+const dirtyAssignee = `al\x1b[0mex\x07\n\t\u202Ezz`;
+const cleanMapTitle = "地图 [31mMapoverride 🚀";
+const cleanTitle = `[2J中文字符 🚀 ${FAMILY} cafe${COMBINING} ⚠️`;
+const cleanAssignee = "al[0mexzz";
+const dirtyMap: Ticket[] = [
+  { id: "gh:100", title: dirtyMapTitle, type: "map", status: "open", blockedBy: [] },
+  { id: "gh:901", title: dirtyTitle, type: "task", status: "open", assignee: dirtyAssignee, blockedBy: [] },
+  { id: "gh:902", title: "Plain follow-up", type: "task", status: "open", blockedBy: ["gh:901"] },
+];
+const cleanMap: Ticket[] = [
+  { id: "gh:100", title: cleanMapTitle, type: "map", status: "open", blockedBy: [] },
+  { id: "gh:901", title: cleanTitle, type: "task", status: "open", assignee: cleanAssignee, blockedBy: [] },
+  { id: "gh:902", title: "Plain follow-up", type: "task", status: "open", blockedBy: ["gh:901"] },
+];
+const dirtyView = { width: 160, height: 40, title: dirtyMapTitle, selected: "gh:901", zoom: 1 };
+const cleanView = { ...dirtyView, title: cleanMapTitle };
+const dirtyPainting = paintMap(dirtyMap, dirtyView);
+const cleanPainting = paintMap(cleanMap, cleanView);
+const dirtyCellHits: string[] = [];
+for (let y = 0; y < dirtyPainting.cells.length; y++) {
+  for (let x = 0; x < dirtyPainting.cells[y]!.length; x++) {
+    const cell = dirtyPainting.cells[y]![x]!;
+    if (leakedControls(cell).length > 0) dirtyCellHits.push(`${x},${y} "${cell}"`);
+  }
+}
+const dirtyRowHits = dirtyPainting.rows.flatMap((row, y) => (leakedControls(row).length > 0 ? [`${y}`] : []));
+const dirtyHost = new FakeHost(dirtyView.width, dirtyView.height);
+const dirtyHostCells = dirtyPainting.cells.map((row, y) =>
+  row.map((ch, x) => {
+    const role = dirtyPainting.roles[y]![x]!;
+    return { ch, fg: role, bg: `bg:${role}` };
+  }),
+);
+paintCells(dirtyHostCells, dirtyHost, 0, 0);
+const dirtyHostHits = dirtyHost.drawn.filter((text) => leakedControls(text).length > 0);
+const dirtyRendered = dirtyPainting.rows.join("\n");
+check(
+  `dropped fixture characters never reach painted cells, rows or host paint calls (cells ${dirtyCellHits.slice(0, 3).join("; ") || "clean"}, rows ${dirtyRowHits.join(",") || "clean"}, host ${dirtyHostHits.slice(0, 3).join("; ") || "clean"})`,
+  dirtyCellHits.length === 0 &&
+    dirtyRowHits.length === 0 &&
+    dirtyHostHits.length === 0 &&
+    dirtyPainting.rows.every((row) => leakedControls(row).length === 0) &&
+    dirtyHost.rows().every((row) => leakedControls(row).length === 0),
+);
+check(
+  "the box frame, borders, widths and line layout stay intact with control characters in issue text",
+  JSON.stringify(dirtyPainting.rows) === JSON.stringify(cleanPainting.rows) &&
+    JSON.stringify(dirtyPainting.cells) === JSON.stringify(cleanPainting.cells) &&
+    JSON.stringify(dirtyPainting.hits) === JSON.stringify(cleanPainting.hits),
+);
+check(
+  `ordinary Unicode beside the cleaned text renders whole (got "${dirtyRendered.split("\n").slice(0, 6).join(" / ")}")`,
+  dirtyRendered.includes("中文字符") &&
+    dirtyRendered.includes("🚀") &&
+    dirtyRendered.includes(FAMILY) &&
+    dirtyRendered.includes(`cafe${COMBINING}`) &&
+    dirtyRendered.includes("⚠️") &&
+    dirtyRendered.includes("@al[0mexzz") &&
+    dirtyHost.rows().join("\n").includes(FAMILY) &&
+    dirtyHost.rows().join("\n").includes(`cafe${COMBINING}`),
+);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

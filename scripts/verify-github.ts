@@ -6,6 +6,7 @@
  */
 
 import { GRAPHQL, parseGithubMap, type GithubMapIssue, type GithubPayload, type GithubIssueNode } from "../src/source/github.ts";
+import { leakedControls } from "./controls.ts";
 import { paintMap } from "../src/render.ts";
 import type { Ticket } from "../src/layout.ts";
 
@@ -449,6 +450,55 @@ check(
   warningCard !== undefined &&
     warningRow.slice(0, warningCard.x).includes("a source warning") &&
     warningRow.slice(0, warningCard.x).includes("…"),
+);
+
+// Issue text from GitHub is cleaned before it enters the map model: the dropped fixture
+// characters are stripped from the map title, each ticket title and each assignee while
+// ordinary Unicode stays, asserted against literal cleaned strings.
+const dirtyMapTitle = `地图 \x1b[31mMap\x07\n\t\u202Eover\u2066ride\u2069 🚀`;
+const dirtyTicketTitle = `\x1b[0mTicket 🚀 地图 cafe\u0301\x07\n\t\u202Etwo\u2066x\u2069`;
+const dirtyAssignee = `al\x1b[0mice\x07\n\t\u202Ezz`;
+const cleanMapTitle = `地图 [31mMapoverride 🚀`;
+const cleanTicketTitle = `[0mTicket 🚀 地图 cafe\u0301twox`;
+const cleanAssignee = `al[0micezz`;
+const dirtyPayload: GithubPayload = {
+  data: {
+    repository: {
+      issue: {
+        ...issue([]),
+        title: dirtyMapTitle,
+        subIssues: {
+          totalCount: 1,
+          nodes: [node(801, { labels: ["wayfinder:task"], assignee: dirtyAssignee })],
+        },
+      },
+    },
+  },
+};
+dirtyPayload.data!.repository!.issue!.subIssues.nodes[0]!.title = dirtyTicketTitle;
+const cleaned = parse(dirtyPayload);
+const cleanedRoot = cleaned.tickets.find((ticket) => ticket.type === "map");
+const cleanedTicket = cleaned.tickets.find((ticket) => ticket.id === "gh:801");
+check(
+  `the parsed graph title and map card title drop control characters (got "${cleaned.title}" / "${cleanedRoot?.title}")`,
+  cleaned.title === cleanMapTitle &&
+    cleanedRoot?.title === cleanMapTitle &&
+    leakedControls(cleaned.title).length === 0 &&
+    leakedControls(cleanedRoot?.title ?? "").length === 0,
+);
+check(
+  `the parsed ticket title and assignee drop control characters (got "${cleanedTicket?.title}" / "${cleanedTicket?.assignee}")`,
+  cleanedTicket?.title === cleanTicketTitle &&
+    cleanedTicket?.assignee === cleanAssignee &&
+    leakedControls(cleanedTicket?.title ?? "").length === 0 &&
+    leakedControls(cleanedTicket?.assignee ?? "").length === 0,
+);
+check(
+  "cleaning keeps CJK, emoji and combining marks intact",
+  cleaned.title?.includes("地图") === true &&
+    cleaned.title?.includes("🚀") === true &&
+    cleanedTicket?.title?.includes("🚀 地图") === true &&
+    cleanedTicket?.title?.includes("cafe\u0301twox") === true,
 );
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
