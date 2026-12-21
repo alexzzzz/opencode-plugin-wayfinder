@@ -92,6 +92,13 @@ export class Frame {
     this.masks = Array.from({ length: height }, () => Array.from({ length: width }, () => 0));
   }
 
+  /** Writes one cell's glyph, role and line mask; a blank cell is plain chrome with no line bits. */
+  private setCell(x: number, y: number, ch = " ", role: Role = "chrome", mask = 0) {
+    this.cells[y][x] = ch;
+    this.roles[y][x] = role;
+    this.masks[y][x] = mask;
+  }
+
   /**
    * Blanks one cell and repairs the other half of any wide glyph it touched, so a
    * continuation cell never outlives its head or the other way round.
@@ -104,18 +111,12 @@ export class Frame {
     if (current === "") {
       const head = x > 0 ? row[x - 1] : undefined;
       if (head !== undefined && head !== "" && clusterWidth(head) === 2) {
-        row[x - 1] = " ";
-        this.roles[y][x - 1] = "chrome";
-        this.masks[y][x - 1] = 0;
+        this.setCell(x - 1, y);
       }
     } else if (clusterWidth(current) === 2 && row[x + 1] === "") {
-      row[x + 1] = " ";
-      this.roles[y][x + 1] = "chrome";
-      this.masks[y][x + 1] = 0;
+      this.setCell(x + 1, y);
     }
-    row[x] = " ";
-    this.roles[y][x] = "chrome";
-    this.masks[y][x] = 0;
+    this.setCell(x, y);
   }
 
   /**
@@ -131,18 +132,12 @@ export class Frame {
       if (x + 1 >= this.width) return;
       this.erase(x, y);
       this.erase(x + 1, y);
-      this.cells[y][x] = ch;
-      this.roles[y][x] = role;
-      this.masks[y][x] = 0;
-      this.cells[y][x + 1] = "";
-      this.roles[y][x + 1] = role;
-      this.masks[y][x + 1] = 0;
+      this.setCell(x, y, ch, role, 0);
+      this.setCell(x + 1, y, "", role, 0);
       return;
     }
     this.erase(x, y);
-    this.cells[y][x] = ch;
-    this.roles[y][x] = role;
-    this.masks[y][x] = BITS[ch] ?? 0;
+    this.setCell(x, y, ch, role, BITS[ch] ?? 0);
   }
 
   /** Adds direction bits to a cell; the glyph follows the merged mask. */
@@ -151,9 +146,7 @@ export class Frame {
     const current = this.cells[y][x];
     if (current === "" || (current !== undefined && clusterWidth(current) > 1)) this.erase(x, y);
     const next = this.masks[y][x] | bits;
-    this.masks[y][x] = next;
-    this.cells[y][x] = GLYPH[next] ?? this.cells[y][x];
-    this.roles[y][x] = role;
+    this.setCell(x, y, GLYPH[next] ?? this.cells[y][x], role, next);
   }
 
   /** Draws a line glyph, merging with whatever line was already in the cell. */
