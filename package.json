@@ -1,6 +1,6 @@
 {
   "name": "@alexzzzz/opencode-wayfinder-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "opencode TUI plugin: a wayfinder map as a dependency graph in the terminal",
   "license": "MIT",
   "type": "module",
