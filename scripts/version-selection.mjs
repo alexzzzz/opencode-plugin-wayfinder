@@ -21,7 +21,7 @@ function parseVersion(version) {
 /**
  * @param {string} kind
  */
-function assertBumpKind(kind) {
+export function assertBumpKind(kind) {
   if (!BUMP_KINDS.includes(kind)) {
     throw new Error(`unknown bump kind "${String(kind)}"; expected patch, minor or major`);
   }
@@ -71,7 +71,7 @@ export function selectVersion(currentVersion, bumpKind, publishedVersions) {
   const published = toVersionSet(publishedVersions);
   let candidate = currentVersion;
   while (published.has(candidate)) candidate = bumpVersion(candidate, bumpKind);
-  return candidate;
+  return assertUnpublished(candidate, published);
 }
 
 /**

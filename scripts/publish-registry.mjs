@@ -12,15 +12,17 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BUMP_KINDS, assertUnpublished, selectVersion } from "./version-selection.mjs"
+import { assertBumpKind, selectVersion } from "./version-selection.mjs"
 
 const REGISTRY_URL = (process.env.NPM_REGISTRY_URL ?? "https://npm.bunny-kingsnake.ts.net").replace(/\/$/, "")
 const SSH_HOST = process.env.NPM_REGISTRY_SSH_HOST ?? "spb-ipv4"
 const REMOTE_ROOT = "/srv/npm-registry"
 const bump = process.argv[2] ?? "patch"
 
-if (!BUMP_KINDS.includes(bump)) {
-  console.error(`unknown bump "${bump}"; expected patch, minor or major`)
+try {
+  assertBumpKind(bump)
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error))
   process.exit(2)
 }
 
@@ -103,7 +105,6 @@ try {
   const currentVersion = pkg.version
   const publishedVersions = Object.keys(existing?.versions ?? {})
   const version = selectVersion(currentVersion, bump, publishedVersions)
-  assertUnpublished(version, publishedVersions)
 
   if (version !== currentVersion) {
     pkg.version = version
