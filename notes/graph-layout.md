@@ -69,9 +69,10 @@ single line, which is how a map came to draw nine dependencies as one wire. So t
 ordered by a rule first and by target row second: a wire whose exit stands on another wire's entry
 row takes a lane left of it, and a pair of rows that point at each other bends one wire instead. A
 wire that skips a column picks its corridor row from the rows no port run of another wire uses, and
-a map that runs out of rows grows one. When a gap still cannot hold a wire after widening, the layout
-throws instead of laying the wire over another cell, so it never falls back to sharing a cell
-silently. Wires still cross, and a crossing is honest: two wires meet in one cell and read as a
+a short wire whose bend finds no free existing row or column uses a free row below the map within
+the same bounded growth budget, raising the reported map height. A map that runs out of rows grows
+one. When a gap still cannot hold a wire after widening, the layout throws instead of laying the
+wire over another cell, so it never falls back to sharing a cell silently. Wires still cross, and a crossing is honest: two wires meet in one cell and read as a
 crossing, while two wires along one row read as one wire. Cells hold a bitmask of the lines passing
 through them and render as the matching glyph (`┼`, `├`, `─`, …), so crossings and junctions appear
 without special cases.
