@@ -9,8 +9,12 @@
 
 import type { RGBA } from "@opentui/core";
 import { ROLES, type Role } from "../src/grid.ts";
-import { paintMap } from "../src/render.ts";
+import { inLegend, paintMap } from "../src/render.ts";
 import { palette, type ThemeColors } from "../src/palette.ts";
+import { legendPlan } from "../src/legend.ts";
+import { pressAt, resolveClick } from "../src/click.ts";
+import { zoomAt } from "../src/view.ts";
+import { mapFrame } from "./frame.ts";
 import type { Ticket } from "../src/layout.ts";
 
 const rgb = (r: number): RGBA => ({ r, g: r, b: r, a: 255 }) as RGBA;
@@ -125,5 +129,73 @@ check(
   "every key row names a real role",
   (card.entries ?? []).every((entry) => ROLES.includes(entry.role)),
 );
+
+// The returned rectangle is the card itself: its right edge is the column of the card's
+// right border, one column before the panel edge. The last column beside the card is map
+// space, so a press there clears the selection, the wheel there is not ignored, and the
+// framed map keeps it.
+const lastColumn = options.width - 1;
+const cardRight = card.x + card.width - 1;
+const planned = legendPlan(options.height);
+check(
+  `the legend rectangle ends one column before the panel edge (${card.x}+${card.width} vs ${lastColumn})`,
+  card.x + card.width === lastColumn && card.width === planned.width,
+);
+check(
+  `the card's right border sits in the column before the last (got "${charAt(cardRight, card.y + 1)}")`,
+  cardRight === options.width - 2 &&
+    charAt(cardRight, card.y + 1) === "│" &&
+    !inLegend(painted, lastColumn, card.y + 1),
+);
+
+const lastPress = pressAt(painted, lastColumn, card.y + 1);
+const lastClick = resolveClick(lastPress, undefined, 1000);
+check("the last column beside the legend is not chrome", lastPress.chrome !== true && lastPress.id === undefined);
+check(
+  `a press on the last column beside the legend clears the selection (got ${lastClick.clear === true ? "clear" : "keep"})`,
+  lastClick.clear === true && lastClick.select === undefined && lastClick.open === undefined,
+);
+const cardPress = pressAt(painted, card.x + 2, card.y + 1);
+const cardClick = resolveClick(cardPress, undefined, 1000);
+check("a press on the real legend card is chrome", cardPress.chrome === true && cardPress.id === undefined);
+check(
+  "a press on the real legend card selects nothing, clears nothing and opens nothing",
+  cardClick.select === undefined && cardClick.open === undefined && cardClick.clear !== true,
+);
+
+const nextZoom = paintMap(tickets, { ...options, zoom: 3 });
+const wheelBeside = zoomAt(painted, nextZoom, { x: lastColumn, y: card.y + 1 });
+check(
+  `the wheel over the last column beside the legend is not ignored (got ${wheelBeside.zoom}x)`,
+  wheelBeside.zoom === nextZoom.options.zoom && wheelBeside.zoom !== painted.options.zoom,
+);
+
+// Framing reads the corrected rectangle: a box sitting on the last column keeps its border
+// instead of being cut out as part of the card.
+const framingTickets: Ticket[] = [{ id: "f1", title: "Framed ticket", type: "task", status: "open", blockedBy: [] }];
+let framed: ReturnType<typeof paintMap> | undefined;
+let framedRow = -1;
+for (let panX = 0; panX <= 40 && !framed; panX++) {
+  for (let panY = 0; panY <= 30; panY++) {
+    const candidate = paintMap(framingTickets, { width: 40, height: 30, title: "framing", selected: "f1", zoom: 1, panX, panY });
+    const framingCard = candidate.legend;
+    const hit = candidate.hits[0]!;
+    if (!framingCard) continue;
+    if (hit.x + hit.w === 40 && hit.y > framingCard.y && hit.y + hit.h - 1 < framingCard.y + framingCard.height) {
+      framed = candidate;
+      framedRow = hit.y;
+      break;
+    }
+  }
+}
+check("the framing fixture places a box on the last column inside the card rows", framed !== undefined);
+if (framed) {
+  const lastChar = (mapFrame(framed).split("\n")[framedRow] ?? "")[39] ?? " ";
+  check(
+    `map framing keeps the last column beside the legend (got "${lastChar}")`,
+    !/\s/.test(lastChar) && framed.cells[framedRow]![39] === lastChar,
+  );
+}
+
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

@@ -218,8 +218,8 @@ check("rows match the panel height", painted.rows.length === options.height);
 // map and draws no key at all.
 const card = painted.legend;
 check(
-  `the legend card sits in the bottom-right corner (${card ? `${card.x},${card.y} ${card.width}x${card.height}` : "none"})`,
-  !!card && card.y > 1 && card.y + card.height === options.height - 1 && card.x + card.width === options.width,
+  `the legend card sits in the bottom-right corner, ending one column before the panel edge (${card ? `${card.x},${card.y} ${card.width}x${card.height}` : "none"})`,
+  !!card && card.y > 1 && card.y + card.height === options.height - 1 && card.x + card.width === options.width - 1,
 );
 const keyed: Array<[string, Role]> = [
   // The selected row has no marker of its own: its first cell is a space that carries the
