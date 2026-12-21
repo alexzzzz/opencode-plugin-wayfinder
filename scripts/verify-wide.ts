@@ -9,6 +9,7 @@
  */
 
 import { clip, paintMap, wrap } from "../src/render.ts";
+import { paintCells } from "../src/paint.ts";
 import { clusterWidth, displayWidth, graphemes } from "../src/width.ts";
 import type { Ticket } from "../src/layout.ts";
 
@@ -20,6 +21,7 @@ const check = (label: string, ok: boolean) => {
 
 const FAMILY = "👨‍👩‍👧‍👦";
 const COMBINING = "e\u0301";
+const FLAG = "🇨🇳";
 
 // The pure width helper: wide East Asian characters and emoji take two columns,
 // combining marks take zero and stay attached to their base, narrow text takes one.
@@ -82,7 +84,7 @@ const tickets: Ticket[] = [
   { id: "gh:2", title: "日本語のタイトル", type: "task", status: "open", blockedBy: ["gh:1"] },
   { id: "gh:3", title: "🚀 Launch the rocket", type: "prototype", status: "open", blockedBy: ["gh:1"] },
   { id: "gh:4", title: "Fix 🐛 bug in 📐 layout", type: "task", status: "open", blockedBy: ["gh:2"] },
-  { id: "gh:5", title: `Family ${FAMILY} and cafe${COMBINING}`, type: "research", status: "open", blockedBy: ["gh:3"] },
+  { id: "gh:5", title: `Family ${FAMILY} and cafe${COMBINING} ${FLAG}`, type: "research", status: "open", blockedBy: ["gh:3"] },
 ];
 const root: Ticket = {
   id: "gh:100",
@@ -261,6 +263,102 @@ check(`every painted row fits its panel's display width (${rowProblems.slice(0, 
 check(`the cell grid is one column per cell with wide continuations (${cellProblems.slice(0, 3).join("; ") || "clean"})`, cellProblems.length === 0);
 check(`box corners and borders sit at the painted rectangle's terminal columns (${cornerProblems.slice(0, 3).join("; ") || "aligned"})`, cornerProblems.length === 0);
 check(`every box body holds its whole title, clusters included (${bodyProblems.slice(0, 3).join("; ") || "whole"})`, bodyProblems.length === 0);
+
+// The panel writes the cell grid to the host through the shared paint seam. A fake host
+// lays out a whole cluster at its cell and reserves the continuation cell of a wide
+// glyph: continuation cells must not be emitted as spaces, multi-codepoint clusters must
+// reach the host whole, every cell keeps its own colours, and no row exceeds the panel.
+interface HostCell {
+  ch: string;
+  fg: string;
+  bg: string;
+}
+
+class FakeHost {
+  readonly cells: HostCell[][];
+
+  constructor(
+    readonly width: number,
+    readonly height: number,
+  ) {
+    this.cells = Array.from({ length: height }, () =>
+      Array.from({ length: width }, () => ({ ch: " ", fg: "", bg: "" })),
+    );
+  }
+
+  drawText(text: string, x: number, y: number, fg: string, bg: string) {
+    const row = this.cells[y];
+    if (!row || x < 0 || x >= this.width) return;
+    const span = displayWidth(text);
+    if (span === 2 && x + 1 < this.width) row[x + 1] = { ch: "", fg, bg };
+    row[x] = { ch: text, fg, bg };
+  }
+
+  rows(): string[] {
+    return this.cells.map((row) => row.map((cell) => cell.ch).join(""));
+  }
+}
+
+const hostRowProblems: string[] = [];
+const hostContinuationProblems: string[] = [];
+const hostClusterProblems: string[] = [];
+const hostColorProblems: string[] = [];
+for (const view of [views[0], views[2]]) {
+  const label = `${view.width}x${view.height}@${view.zoom}`;
+  const painted = paintMap(graph, view);
+  const host = new FakeHost(view.width, view.height);
+  const cells = painted.cells.map((row, y) =>
+    row.map((ch, x) => {
+      const role = painted.roles[y]![x]!;
+      return { ch, fg: role, bg: `bg:${role}` };
+    }),
+  );
+  paintCells(cells, host, 0, 0);
+  const hostRows = host.rows();
+  const hostText = hostRows.join("\n");
+
+  for (let y = 0; y < view.height; y++) {
+    const expected = painted.cells[y]!.join("");
+    if (hostRows[y] !== expected) {
+      hostRowProblems.push(`${label} row ${y} host "${hostRows[y]}" does not match the painting "${expected}"`);
+    }
+    if (displayWidth(hostRows[y] ?? "") > view.width) {
+      hostRowProblems.push(`${label} row ${y} is ${displayWidth(hostRows[y] ?? "")} columns`);
+    }
+  }
+
+  const clusters = new Set<string>();
+  for (let y = 0; y < view.height; y++) {
+    for (let x = 0; x < view.width; x++) {
+      const expected = cells[y]![x]!;
+      const got = host.cells[y]![x]!;
+      if (expected.ch === "") {
+        if (got.ch !== "") hostContinuationProblems.push(`${label} ${x},${y} emitted "${got.ch}" in a continuation cell`);
+      } else {
+        if (graphemes(expected.ch).length > 1) clusters.add(expected.ch);
+        if (got.ch !== expected.ch) {
+          hostClusterProblems.push(`${label} ${x},${y} host got "${got.ch}" for cell "${expected.ch}"`);
+        }
+      }
+      if (got.fg !== expected.fg || got.bg !== expected.bg) {
+        hostColorProblems.push(`${label} ${x},${y} host colours ${got.fg}/${got.bg} != ${expected.fg}/${expected.bg}`);
+      }
+    }
+  }
+  for (const cluster of clusters) {
+    if (!hostText.includes(cluster)) hostClusterProblems.push(`${label} host output lost cluster "${cluster}"`);
+  }
+  if (view === views[0]) {
+    for (const expected of [mapTitle, FAMILY, COMBINING, FLAG]) {
+      if (!hostText.includes(expected)) hostClusterProblems.push(`${label} host output lost "${expected}"`);
+    }
+  }
+}
+
+check(`the panel paint seam keeps every host row within the panel width (${hostRowProblems.slice(0, 3).join("; ") || "all fit"})`, hostRowProblems.length === 0);
+check(`the panel paint seam never emits a continuation cell (${hostContinuationProblems.slice(0, 3).join("; ") || "clean"})`, hostContinuationProblems.length === 0);
+check(`the panel paint seam emits multi-codepoint clusters whole (${hostClusterProblems.slice(0, 3).join("; ") || "whole"})`, hostClusterProblems.length === 0);
+check(`the panel paint seam preserves each cell's colours and role (${hostColorProblems.slice(0, 3).join("; ") || "preserved"})`, hostColorProblems.length === 0);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);
