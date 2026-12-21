@@ -7,7 +7,9 @@
  * - a second click after the window, on another block, or after a pan does not.
  */
 
-import { DOUBLE_CLICK_MS, resolveClick, type Click, type Press } from "../src/click.ts";
+import { DOUBLE_CLICK_MS, pressAt, resolveClick, type Click, type Press } from "../src/click.ts";
+import { paintMap } from "../src/render.ts";
+import type { Ticket } from "../src/layout.ts";
 
 let failures = 0;
 const check = (label: string, ok: boolean) => {
@@ -70,6 +72,37 @@ for (const release of releases) {
   last = resolveClick(undefined, last, 2000).last;
 }
 check(`duplicates do not break a real double click (got ${outcomes.map((id) => id ?? "-").join(", ")})`, outcomes[0] === undefined && outcomes[1] === "t9" && outcomes[2] === undefined);
+
+// At the panel edge the legend card is chrome, but the last column beside it is empty map
+// space: a press there clears the selection, while a press on the card keeps it and opens
+// nothing.
+const edgeTickets: Ticket[] = [{ id: "t1", title: "Ready", type: "task", status: "open", blockedBy: [] }];
+const edgeView = { width: 40, height: 24, title: "click check", selected: "t1", zoom: 1 };
+const edgePainting = paintMap(edgeTickets, edgeView);
+const edgeCard = edgePainting.legend;
+check("the click fixture has a legend card", edgeCard !== undefined);
+if (edgeCard) {
+  const lastPress = pressAt(edgePainting, edgeView.width - 1, edgeCard.y + 1);
+  const lastClick = resolveClick(lastPress, first.last, 1500);
+  check(
+    "the last column beside the legend is not chrome",
+    lastPress.chrome !== true && lastPress.id === undefined,
+  );
+  check(
+    `a press and release on the last column beside the legend clears the selection (got ${lastClick.clear === true ? "clear" : "keep"})`,
+    lastClick.clear === true && lastClick.select === undefined && lastClick.open === undefined,
+  );
+  const cardPress = pressAt(edgePainting, edgeCard.x + 2, edgeCard.y + 1);
+  const cardClick = resolveClick(cardPress, first.last, 1500);
+  check(
+    "a press on the real legend card is chrome",
+    cardPress.chrome === true && cardPress.id === undefined,
+  );
+  check(
+    "a press on the real legend card selects nothing, clears nothing and opens nothing",
+    cardClick.select === undefined && cardClick.open === undefined && cardClick.clear !== true,
+  );
+}
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);
