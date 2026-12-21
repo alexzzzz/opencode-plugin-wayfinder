@@ -304,6 +304,18 @@ function columnsOf(tickets: Ticket[]): Columns {
   const workById = new Map(work.map((ticket) => [ticket.id, ticket]));
 
   const layerOf = assignLayers(workById, warnings);
+  // A cycle is tolerated by layering, but the wire router draws only a dependency whose
+  // blocker sits in an earlier column. Every other dependency is omitted before crossings,
+  // lanes, port runs and routes are computed, and named in a warning so an arrow never
+  // disappears silently.
+  for (const ticket of work) {
+    const to = layerOf.get(ticket.id)!;
+    for (const blockerId of upstreamOf(ticket)) {
+      const from = layerOf.get(blockerId);
+      if (from === undefined || from < to) continue;
+      warnings.push(`cycle: ${blockerId} -> ${ticket.id} dependency is not drawn`);
+    }
+  }
   const layerCount = Math.max(0, ...layerOf.values());
   const layers = orderLayers(workById, layerOf, layerCount);
 
@@ -339,10 +351,16 @@ export function measureColumns(tickets: Ticket[]): { layers: string[][]; warning
 
 export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
   const columns = columnsOf(tickets);
-  const { banner, workById, layers, crossingCount, exitLead } = columns;
+  const { banner, workById, layerOf, layers, crossingCount, exitLead } = columns;
   const baseWarnings = columns.warnings;
   const bordered = options.bordered ?? options.nodeW > 1;
   const inset = bordered ? 0 : 1;
+  /** A dependency is drawn only when its blocker sits in a strictly earlier column. */
+  const drawable = (blockerId: string, ticketId: string) => {
+    const from = layerOf.get(blockerId);
+    const to = layerOf.get(ticketId);
+    return from !== undefined && to !== undefined && from < to;
+  };
 
   // A borderless node is one row of text with one port cell per side, so it grows rows to
   // hold one port per edge, exactly like a box grows for its ports. The label stays on the
@@ -353,7 +371,7 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     for (const id of workById.keys()) counts.set(id, { in: 0, out: 0 });
     for (const ticket of workById.values()) {
       for (const blockerId of upstreamOf(ticket)) {
-        if (blockerId === ticket.id || !workById.has(blockerId)) continue;
+        if (!drawable(blockerId, ticket.id)) continue;
         counts.get(ticket.id)!.in++;
         counts.get(blockerId)!.out++;
       }
@@ -464,8 +482,9 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     for (const node of nodes) {
       if (node.layer < 0) continue;
       for (const blockerId of upstreamOf(workById.get(node.id)!)) {
+        if (!drawable(blockerId, node.id)) continue;
         const blocker = byId.get(blockerId);
-        if (!blocker || blocker.layer < 0 || blocker === node) continue;
+        if (!blocker || blocker.layer < 0) continue;
         incoming.set(node.id, [...(incoming.get(node.id) ?? []), blocker]);
         outgoing.set(blocker.id, [...(outgoing.get(blocker.id) ?? []), node]);
       }
@@ -503,8 +522,9 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     for (const node of nodes) {
       if (node.layer < 0) continue;
       for (const blockerId of upstreamOf(workById.get(node.id)!)) {
+        if (!drawable(blockerId, node.id)) continue;
         const blocker = byId.get(blockerId);
-        if (!blocker || blocker.layer < 0 || blocker === node) continue;
+        if (!blocker || blocker.layer < 0) continue;
         routes.push({ key: `${blocker.id}>${node.id}`, blocker, node, out: exitOf(blocker, node), port: portOf(node, blocker) });
       }
     }
