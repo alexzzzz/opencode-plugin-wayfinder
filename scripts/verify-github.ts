@@ -5,7 +5,7 @@
  * through the painting entry point onto the frame's warning row.
  */
 
-import { parseGithubMap, type GithubMapIssue, type GithubPayload, type GithubIssueNode } from "../src/source/github.ts";
+import { GRAPHQL, parseGithubMap, type GithubMapIssue, type GithubPayload, type GithubIssueNode } from "../src/source/github.ts";
 import { paintMap } from "../src/render.ts";
 import type { Ticket } from "../src/layout.ts";
 
@@ -22,8 +22,11 @@ interface NodeOptions {
   state?: "OPEN" | "CLOSED";
   stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   labels?: string[];
+  labelsTotal?: number;
   assignee?: string;
+  assigneesTotal?: number;
   blockedBy?: Array<number | { number: number; state: "OPEN" | "CLOSED" }>;
+  blockedByTotal?: number;
 }
 
 const node = (number: number, options: NodeOptions = {}): GithubIssueNode => ({
@@ -32,9 +35,16 @@ const node = (number: number, options: NodeOptions = {}): GithubIssueNode => ({
   state: options.state ?? "OPEN",
   stateReason: options.stateReason ?? null,
   url: `https://github.com/${REMOTE}/issues/${number}`,
-  labels: { nodes: (options.labels ?? []).map((name) => ({ name })) },
-  assignees: { nodes: options.assignee ? [{ login: options.assignee }] : [] },
+  labels: {
+    ...(options.labelsTotal !== undefined ? { totalCount: options.labelsTotal } : {}),
+    nodes: (options.labels ?? []).map((name) => ({ name })),
+  },
+  assignees: {
+    ...(options.assigneesTotal !== undefined ? { totalCount: options.assigneesTotal } : {}),
+    nodes: options.assignee ? [{ login: options.assignee }] : [],
+  },
   blockedBy: {
+    ...(options.blockedByTotal !== undefined ? { totalCount: options.blockedByTotal } : {}),
     nodes: (options.blockedBy ?? []).map((blocker) =>
       typeof blocker === "number" ? { number: blocker, state: "OPEN" as const } : blocker,
     ),
@@ -59,21 +69,42 @@ const SECTIONS = [
   "- Paginating GitHub",
 ].join("\n");
 
-const issue = (nodes: GithubIssueNode[], body: string): GithubMapIssue => ({
+const issue = (nodes: GithubIssueNode[], body: string, subIssuesTotal?: number): GithubMapIssue => ({
   number: MAP,
   title: "Audit fixes",
   state: "OPEN",
   stateReason: null,
   url: `https://github.com/${REMOTE}/issues/${MAP}`,
   body,
-  subIssues: { nodes },
+  subIssues: {
+    ...(subIssuesTotal !== undefined ? { totalCount: subIssuesTotal } : {}),
+    nodes,
+  },
 });
 
-const payload = (nodes: GithubIssueNode[] = [], body = SECTIONS): GithubPayload => ({
-  data: { repository: { issue: issue(nodes, body) } },
+const payload = (nodes: GithubIssueNode[] = [], body = SECTIONS, subIssuesTotal?: number): GithubPayload => ({
+  data: { repository: { issue: issue(nodes, body, subIssuesTotal) } },
 });
 
 const parse = (input: GithubPayload = payload()) => parseGithubMap(input, MAP, REMOTE);
+
+const warningRowFor = (graph: ReturnType<typeof parse>) => {
+  const view = { width: 160, height: 40, title: graph.title, selected: graph.tickets[0]?.id ?? "", zoom: 1 };
+  const painting = paintMap(graph.tickets, view);
+  return { painting, row: painting.rows[view.height - 2] ?? "" };
+};
+
+const rowShows = (graph: ReturnType<typeof parse>, warning: string | undefined) => {
+  if (!warning) return false;
+  const mapCard = graph.tickets.find((ticket) => ticket.type === "map");
+  const { painting, row } = warningRowFor(graph);
+  return (
+    graph.warnings.includes(warning) &&
+    mapCard?.warnings?.includes(warning) === true &&
+    painting.layout.warnings.includes(warning) &&
+    row.includes(`! ${warning}`)
+  );
+};
 
 function thrownBy(run: () => unknown): string {
   try {
@@ -268,6 +299,119 @@ const prefixWarnings = paintMap(prefixGraph, { width: 160, height: 40, title: "w
 check(
   `a map-card warning is bare and a ticket warning keeps its id (got ${prefixWarnings.join("; ")})`,
   prefixWarnings[0] === "map source warning" && prefixWarnings.includes("gh:501: per-ticket warning"),
+);
+
+// The single GraphQL query asks for totalCount beside every collection it fetches, and
+// stays one operation with no pagination cursor.
+const queriedCollections = ["subIssues", "labels", "assignees", "blockedBy"];
+check(
+  "the GraphQL query asks for totalCount beside sub-issues, labels, assignees and blockers",
+  queriedCollections.every((collection) => new RegExp(`${collection}\\([^)]*\\)\\{\\s*totalCount`).test(GRAPHQL)) &&
+    (GRAPHQL.match(/\bquery\(/g) ?? []).length === 1 &&
+    !/\bafter\s*:|\bcursor\b/.test(GRAPHQL),
+);
+
+// Equal returned and total counts are healthy and add no warning.
+const healthyTotals = parse(
+  payload(
+    [
+      node(601, {
+        labels: ["wayfinder:task"],
+        labelsTotal: 1,
+        assignee: "alexzzzz",
+        assigneesTotal: 1,
+        blockedBy: [602],
+        blockedByTotal: 1,
+      }),
+      node(602, { labels: ["wayfinder:research"], labelsTotal: 1, assigneesTotal: 0, blockedByTotal: 0 }),
+    ],
+    SECTIONS,
+    2,
+  ),
+);
+check(
+  `healthy collections with equal totals add no warning (got ${healthyTotals.warnings.join("; ") || "none"})`,
+  healthyTotals.warnings.length === 0,
+);
+
+// Fewer returned nodes than totalCount for each collection warns on the map card and reaches
+// the frame's warning row through the painting entry point.
+const truncatedSubIssues = parse(payload([node(611, { labels: ["wayfinder:task"] })], SECTIONS, 5));
+const subIssuesWarning = truncatedSubIssues.warnings.find((warning) => warning.includes("sub-issues"));
+check(
+  `truncated sub-issues warn naming the map issue and counts (got ${truncatedSubIssues.warnings.join("; ") || "none"})`,
+  truncatedSubIssues.warnings.length === 1 &&
+    subIssuesWarning !== undefined &&
+    subIssuesWarning.includes(`#${MAP}`) &&
+    subIssuesWarning.includes("1") &&
+    subIssuesWarning.includes("5"),
+);
+check(
+  `the sub-issue truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedSubIssues).row.trim()}")`,
+  rowShows(truncatedSubIssues, subIssuesWarning),
+);
+
+const truncatedBlockers = parse(
+  payload([
+    node(621, { labels: ["wayfinder:task"], blockedBy: [622], blockedByTotal: 30 }),
+    node(622, { labels: ["wayfinder:task"], blockedByTotal: 0 }),
+  ]),
+);
+const blockersWarning = truncatedBlockers.warnings.find((warning) => warning.includes("blockers"));
+check(
+  `truncated blockers warn naming the ticket and collection (got ${truncatedBlockers.warnings.join("; ") || "none"})`,
+  truncatedBlockers.warnings.length === 1 && blockersWarning !== undefined && blockersWarning.includes("#621"),
+);
+check(
+  `the blocker truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedBlockers).row.trim()}")`,
+  rowShows(truncatedBlockers, blockersWarning),
+);
+
+const truncatedLabels = parse(payload([node(631, { labels: ["wayfinder:task"], labelsTotal: 20 })]));
+const labelsWarning = truncatedLabels.warnings.find((warning) => warning.includes("labels"));
+check(
+  `truncated labels warn naming the ticket and collection (got ${truncatedLabels.warnings.join("; ") || "none"})`,
+  truncatedLabels.warnings.length === 1 && labelsWarning !== undefined && labelsWarning.includes("#631"),
+);
+check(
+  `the label truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedLabels).row.trim()}")`,
+  rowShows(truncatedLabels, labelsWarning),
+);
+
+const truncatedAssignees = parse(
+  payload([node(641, { labels: ["wayfinder:task"], assignee: "alexzzzz", assigneesTotal: 5 })]),
+);
+const assigneesWarning = truncatedAssignees.warnings.find((warning) => warning.includes("assignees"));
+check(
+  `truncated assignees warn naming the ticket and collection (got ${truncatedAssignees.warnings.join("; ") || "none"})`,
+  truncatedAssignees.warnings.length === 1 && assigneesWarning !== undefined && assigneesWarning.includes("#641"),
+);
+check(
+  `the assignee truncation warning reaches the frame's warning row (got "${warningRowFor(truncatedAssignees).row.trim()}")`,
+  rowShows(truncatedAssignees, assigneesWarning),
+);
+
+// An untyped sub-issue and a truncated collection both keep their warnings in the graph,
+// while the frame's warning row still shows a source warning.
+const untypedAndTruncated = parse(payload([node(651), node(652, { labels: ["wayfinder:task"] })], SECTIONS, 3));
+const bothWarnings = untypedAndTruncated.warnings;
+const truncatedWarning = bothWarnings.find((warning) => warning.includes("sub-issues"));
+const untypedWarning = bothWarnings.find((warning) => warning.includes("#651") && warning.includes("wayfinder:<type>"));
+const bothRow = warningRowFor(untypedAndTruncated);
+check(
+  `an untyped sub-issue and a truncated collection both warn (got ${bothWarnings.join("; ") || "none"})`,
+  bothWarnings.length === 2 && truncatedWarning !== undefined && untypedWarning !== undefined,
+);
+const bothMapCard = untypedAndTruncated.tickets.find((ticket) => ticket.type === "map");
+check(
+  "both warnings stay on the map card and in the graph",
+  bothWarnings.every((warning) => bothMapCard?.warnings?.includes(warning) === true) &&
+    bothWarnings.every((warning) => bothRow.painting.layout.warnings.includes(warning)),
+);
+check(
+  `the warning row shows a source warning when both are present (got "${bothRow.row.trim()}")`,
+  bothRow.row.trimStart().startsWith("! ") &&
+    bothWarnings.some((warning) => bothRow.row.includes(`! ${warning}`)),
 );
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
