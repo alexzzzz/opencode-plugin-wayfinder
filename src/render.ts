@@ -30,7 +30,7 @@ import {
 import { clip, Frame, wrap, type Role } from "./grid.ts";
 import { drawLegend, legendPlan, type LegendEntry, type Rect } from "./legend.ts";
 import { DEFAULT_ZOOM, formatZoom, isDefaultZoom, spaced } from "./zoom.ts";
-import { pinAt, type Target } from "./cursor.ts";
+import { pinAt, type Pin, type Target } from "./cursor.ts";
 import { displayWidth } from "./width.ts";
 
 /**
@@ -60,9 +60,11 @@ function footer(frame: Frame, keys: string) {
 
 /** Rows the map keeps for itself, whatever the card wants. */
 const MIN_MAP_ROWS = 6;
-/** Rows the map may use: the panel minus the header, the warning row and the footer. */
+/** Rows the map may use: the panel minus the header, the clear row under it, the warning
+ *  row and the footer. The map stops above the warning row, so the bottom border of a
+ *  box is never erased by chrome. */
 export function mapArea(height: number): number {
-  return Math.max(MIN_MAP_ROWS, height - 3);
+  return Math.max(MIN_MAP_ROWS, height - 4);
 }
 
 /**
@@ -139,6 +141,8 @@ export interface ViewOptions {
   panY?: number;
   /** Spacing scale; the graph is drawn at natural size at 1. */
   zoom?: number;
+  /** Message from a failed refresh, shown on the warning row while the last map stays. */
+  error?: string;
 }
 
 /**
@@ -155,6 +159,7 @@ export function viewOptions(options: ViewOptions) {
     panX: options.panX ?? 0,
     panY: options.panY ?? 0,
     zoom: options.zoom ?? DEFAULT_ZOOM,
+    error: options.error ?? "",
   };
 }
 
@@ -426,12 +431,30 @@ export interface Painting {
 }
 
 /**
+ * Whether a panel cell lies inside the legend card. The card is chrome painted over the
+ * map, so a cell under it names no ticket and takes no wheel anchor.
+ */
+export function inLegend(painting: Painting, x: number, y: number): boolean {
+  const card = painting.legend;
+  return card !== undefined && x >= card.x && x < card.x + card.width && y >= card.y && y < card.y + card.height;
+}
+
+/**
+ * The ticket pin under a panel cell, or none. A pointer on the legend card is on chrome,
+ * not on a hidden ticket, so it resolves to no target.
+ */
+export function pinInPainting(painting: Painting, x: number, y: number): Pin | undefined {
+  if (inLegend(painting, x, y)) return undefined;
+  return pinAt(painting.hits, x, y);
+}
+
+/**
  * The ticket a cell of a painting names, or none. Only a cell inside a ticket's rectangle
  * counts: a click beside a box must not select the nearest one, so the caller clears the
  * selection instead. Both the panel and the check read this one answer.
  */
 export function ticketAt(painting: Painting, x: number, y: number): string | undefined {
-  const pin = pinAt(painting.hits, x, y);
+  const pin = pinInPainting(painting, x, y);
   return pin?.fx === undefined ? undefined : pin.id;
 }
 
@@ -510,9 +533,13 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   footer(frame, "wheel zoom  drag pans  enter open  q close");
   const legend = legendPlan(view.height);
   const card = drawLegend(frame, legend);
-  if (map.layout.warnings.length) {
-    const room = legend.entries.length ? view.width - legend.width - 3 : view.width - 2;
-    frame.text(1, view.height - 2, clip(`! ${map.layout.warnings[0]}`, room), room, "warning");
+  // A failed refresh speaks first; otherwise the layout's first warning (source warnings
+  // ride on the map card into `layout.warnings`). The text is clipped to the room left of
+  // the legend card so it never paints over the card's cells.
+  const warning = view.error || map.layout.warnings[0];
+  if (warning) {
+    const room = Math.max(0, card ? card.x - 2 : view.width - 2);
+    frame.text(1, view.height - 2, clip(`! ${warning}`, room), room, "warning");
   }
   return {
     rows: frame.rows(),

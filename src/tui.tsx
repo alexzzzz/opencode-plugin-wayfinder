@@ -14,15 +14,15 @@ import { join } from "node:path";
 import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { frontierOf, type Ticket } from "./layout.ts";
-import type { MapGraph } from "./map.ts";
 import { NO_PAN, beginGrab, dragTo, type Grab, type Pan } from "./pan.ts";
-import { DRAG_CELLS, resolveClick, type Click, type Press } from "./click.ts";
+import { DRAG_CELLS, pressAt, resolveClick, type Click, type Press } from "./click.ts";
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
+import { nextSnapshot, openPanelSelection, type Snapshot } from "./panel.ts";
 import {
   canReuse,
+  inLegend,
   paintMap,
-  ticketAt,
   viewOptions,
   type CachedPainting,
   type Painting,
@@ -64,7 +64,7 @@ interface Cell {
   bg: RGBA;
 }
 
-const [snapshot, setSnapshot] = createRoot(() => createSignal<{ graph?: MapGraph; error?: string }>({}));
+const [snapshot, setSnapshot] = createRoot(() => createSignal<Snapshot>({}));
 const [selected, setSelected] = createRoot(() => createSignal<string | undefined>(undefined));
 const [pan, setPan] = createRoot(() => createSignal<Pan>(NO_PAN));
 const [zoom, setZoom] = createRoot(() => createSignal<number>(DEFAULT_ZOOM));
@@ -122,17 +122,20 @@ async function refresh(): Promise<void> {
   inflight = (async () => {
     try {
       const { graph } = await loadGithubMap(cwd());
-      setSnapshot({ graph });
+      setSnapshot((previous) => nextSnapshot(previous, { graph }));
       // The map opens on the frontier, and a refresh keeps a choice the human made. A map
       // the human cleared stays clear, and a choice whose ticket is gone is no choice.
       const chosen = selected();
-      if (chosen !== undefined && !graph.tickets.some((ticket) => ticket.id === chosen)) {
+      const exists = chosen !== undefined && graph.tickets.some((ticket) => ticket.id === chosen);
+      if (chosen !== undefined && !exists) {
         picked = false;
-        setSelected(undefined);
+        setSelected(openPanelSelection(chosen, graph.tickets));
+      } else if (!picked) {
+        setSelected(openPanelSelection(chosen, graph.tickets));
       }
-      if (!picked && selected() === undefined) setSelected([...frontierOf(graph.tickets)][0] ?? graph.tickets[0]?.id);
     } catch (cause) {
-      setSnapshot({ error: cause instanceof Error ? cause.message : String(cause) });
+      const error = cause instanceof Error ? cause.message : String(cause);
+      setSnapshot((previous) => nextSnapshot(previous, { error }));
     } finally {
       inflight = undefined;
       repaint?.();
@@ -157,7 +160,8 @@ function currentId(): string | undefined {
  * zoom, whether a click or an arrow key asks.
  */
 function mapOptions(): ResolvedView | undefined {
-  const graph = snapshot().graph;
+  const state = snapshot();
+  const graph = state.graph;
   const size = painted?.painting.options;
   if (!graph || !size) return undefined;
   // Nothing selected is an empty id: the map paints no frame in the accent and the view
@@ -170,6 +174,7 @@ function mapOptions(): ResolvedView | undefined {
     panX: pan().x,
     panY: pan().y,
     zoom: zoom(),
+    error: state.error ?? "",
   });
 }
 
@@ -300,6 +305,8 @@ function onWheel(event: {
   // The host reports every notch as delta 1; the wheel direction is the signal.
   event.stopPropagation?.();
   debug(`scroll ${direction} at ${event.x},${event.y}`);
+  const here = viewAt({ x: event.x, y: event.y });
+  if (here && inLegend(here.painting, here.x, here.y)) return;
   const result = readScroll(wheelState, { x: event.x, y: event.y, direction }, Date.now());
   wheelState = result.state;
   cancelWheel();
@@ -339,6 +346,7 @@ function zoomView(painting: Painting, steps: number): ViewOptions | undefined {
 /** A wheel notch or a finger's pan at a screen point: the painting decides, the panel stores. */
 function wheelAt(point: { x: number; y: number }, steps: number) {
   const view = viewAt(point);
+  if (view && inLegend(view.painting, view.x, view.y)) return;
   if (!view) {
     // No picture yet: the zoom still moves, so the first frame opens at the new level.
     setZoom(stepZoom(zoom(), steps));
@@ -407,10 +415,11 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
       })),
     );
 
-  const graph = snapshot().graph;
+  const state = snapshot();
+  const graph = state.graph;
   if (!graph) {
     const frame = new Frame(width, height);
-    const line = snapshot().error ? `map error: ${snapshot().error}` : "loading the map…";
+    const line = state.error ? `map error: ${state.error}` : "loading the map…";
     frame.text(0, 1, line, width, "chrome");
     return { cells: toCells(frame.cells, frame.roles) };
   }
@@ -423,6 +432,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
     panX: pan().x,
     panY: pan().y,
     zoom: zoom(),
+    error: state.error ?? "",
   });
   const painting = paintingFor(options);
   return { cells: toCells(painting.cells, painting.roles), painting };
@@ -447,13 +457,18 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       // nothing reads as broken. Only the left button can start a click, though, so a
       // right press never selects and never opens.
       debug(`down ${event.x},${event.y} button=${event.button ?? "none"}`);
-      drag = beginGrab(pan(), event.x, event.y);
       props.input.focus();
       const left = event.button === undefined || event.button === 0;
       const view = viewAt(event);
-      press = left
-        ? { x: event.x, y: event.y, id: view ? ticketAt(view.painting, view.x, view.y) : undefined, moved: false }
-        : undefined;
+      // The legend card is chrome: a press on it starts no pan, selects nothing, opens
+      // nothing and clears nothing.
+      if (view && inLegend(view.painting, view.x, view.y)) {
+        drag = undefined;
+        press = left ? { ...pressAt(view.painting, view.x, view.y), x: event.x, y: event.y } : undefined;
+        return;
+      }
+      drag = beginGrab(pan(), event.x, event.y);
+      press = left && view ? { ...pressAt(view.painting, view.x, view.y), x: event.x, y: event.y } : undefined;
     },
     onMouseDrag: (event: { x: number; y: number }) => {
       debug(`drag ${event.x},${event.y}`);
@@ -585,6 +600,7 @@ export default {
                 // A map that opens starts on the frontier: the selection a previous visit
                 // left, or cleared, is not a decision about this one.
                 picked = false;
+                setSelected(openPanelSelection(selected(), snapshot().graph?.tickets ?? []));
                 cancelWheel();
                 wheelState = undefined;
                 const opened = ctx.ui.panel.open(NAME, { presentation: "fullscreen" });

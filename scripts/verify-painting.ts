@@ -9,7 +9,7 @@
  * share a cell, and a cell outside every rectangle must name no ticket.
  */
 
-import { canReuse, paintMap, sameView, ticketAt } from "../src/render.ts";
+import { canReuse, inLegend, mapArea, paintMap, pinInPainting, sameView, ticketAt } from "../src/render.ts";
 import { shortId } from "../src/layout.ts";
 import type { Ticket, TicketType } from "../src/layout.ts";
 
@@ -98,7 +98,10 @@ const unresolved: string[] = [];
 const shared: string[] = [];
 const stray: string[] = [];
 const idle: string[] = [];
-const problems = { count: 0, text: 0, inside: 0, overlap: 0, outside: 0, unread: 0 };
+const legendLeaks: string[] = [];
+const problems = { count: 0, text: 0, inside: 0, overlap: 0, outside: 0, unread: 0, legend: 0 };
+let legendCells = 0;
+let hiddenUnderLegend = 0;
 
 for (const [width, height] of sizes) {
   for (const zoom of zooms) {
@@ -123,11 +126,32 @@ for (const [width, height] of sizes) {
             shared.push(`${label} ${holder} and ${hit.id} share ${key}`);
           }
           owner.set(key, hit.id);
+          // The legend card is chrome painted over the map: a cell under it names no
+          // ticket, so the rectangle-to-ticket assertion skips legend cells.
+          if (inLegend(sized, x, y)) continue;
           // A cell of a rectangle has to resolve to the ticket that rectangle names.
           const got = ticketAt(sized, x, y);
           if (got !== hit.id) {
             problems.inside++;
             unresolved.push(`${label} ${key} in ${hit.id} resolves to ${got ?? "none"}`);
+          }
+        }
+      }
+    }
+
+    // No cell on the legend card may resolve to a ticket or a zoom pin, including cells
+    // where a hidden ticket's rectangle lies behind the card.
+    if (sized.legend) {
+      const card = sized.legend;
+      for (let y = card.y; y < card.y + card.height; y++) {
+        for (let x = card.x; x < card.x + card.width; x++) {
+          legendCells++;
+          if (owner.has(`${x},${y}`)) hiddenUnderLegend++;
+          const got = ticketAt(sized, x, y);
+          const pinned = pinInPainting(sized, x, y);
+          if (got !== undefined || pinned !== undefined) {
+            problems.legend++;
+            legendLeaks.push(`${label} ${x},${y} resolves to ${got ?? "none"}/${pinned?.id ?? "none"}`);
           }
         }
       }
@@ -182,10 +206,113 @@ for (const [width, height] of sizes) {
 const say = (list: string[]) => list.slice(0, 3).join("; ") || "none";
 check(`every view reports one rectangle per ticket (${problems.count} bad views; ${say(missing)})`, problems.count === 0);
 check(`every rectangle holds the cells of its ticket (${problems.text} bad; ${say(unwritten)})`, problems.text === 0);
-check(`every cell of a rectangle resolves to its ticket (${problems.inside} bad; ${say(unresolved)})`, problems.inside === 0);
+check(`every visible cell of a rectangle resolves to its ticket (${problems.inside} bad; ${say(unresolved)})`, problems.inside === 0);
 check(`two rectangles never share a cell (${problems.overlap} shared; ${say(shared)})`, problems.overlap === 0);
 check(`a cell outside every rectangle names no ticket (${problems.outside} bad; ${say(stray)})`, problems.outside === 0);
 check(`every view reads at least one whole rectangle (${problems.unread} idle; ${say(idle)})`, problems.unread === 0);
+check(
+  `no cell under the legend resolves to a ticket or a pin (${problems.legend} bad in ${legendCells} cells; ${say(legendLeaks)})`,
+  problems.legend === 0 && legendCells > 0,
+);
+check(`the sweep covers a ticket hidden under the legend (${hiddenUnderLegend} cells)`, hiddenUnderLegend > 0);
+
+// The map area ends above the warning row: a box whose bottom border lies in the map
+// area keeps that border painted, the header's cut marker agrees with the row the map
+// actually stops on, and the warning keeps its own row at height-2 beside the legend.
+const warnedGraph: Ticket[] = [
+  { id: "gh:200", title: "Map", type: "map", status: "open", blockedBy: [], warnings: ["a source warning"] },
+  ticket("gh:201", "Alpha", "task"),
+  ticket("gh:202", "Beta", "task", ["gh:201"]),
+  ticket("gh:203", "Gamma", "task", ["gh:202"]),
+];
+const smallGraph: Ticket[] = [
+  { id: "gh:300", title: "Map", type: "map", status: "open", blockedBy: [], warnings: ["a source warning"] },
+  ticket("gh:301", "Solo", "task"),
+];
+const frameHeights = [12, 13, 14, 16, 20, 26, 32];
+const areaProblems: string[] = [];
+const markerProblems: string[] = [];
+const borderProblems: string[] = [];
+const warningProblems: string[] = [];
+let checkedBorders = 0;
+let checkedFits = 0;
+const bottomBorder = /[─═]/;
+const bottomLeft = /[└╚]/;
+const bottomRight = /[┘╝]/;
+const overlapsRect = (
+  box: { x: number; y: number; w: number; h: number },
+  rect: { x: number; y: number; width: number; height: number },
+) => box.x < rect.x + rect.width && box.x + box.w > rect.x && box.y < rect.y + rect.height && box.y + box.h > rect.y;
+
+for (const height of frameHeights) {
+  // The warning row is height-2 and the footer height-1, so the map keeps rows up to
+  // height-3; a mapArea that claims the warning row would let the blank row erase a box.
+  if (2 + mapArea(height) - 1 > height - 3) {
+    areaProblems.push(`${height}: mapArea ${mapArea(height)} reaches row ${2 + mapArea(height) - 1}, warning row is ${height - 2}`);
+  }
+  for (const [name, graph] of [["warned", warnedGraph], ["small", smallGraph]] as const) {
+    const options = { width: 80, height, title: "area check", selected: graph[1]!.id, zoom: 1 };
+    const painted = paintMap(graph, options);
+    const label = `${name} 80x${height}`;
+    const cells = painted.cells;
+    const card = painted.legend;
+    const cellAt = (x: number, y: number) => cells[y]?.[x] ?? " ";
+    const bottom = height - 3;
+    const layoutBottom = painted.dy + painted.layout.height - 1;
+    const continues = layoutBottom > bottom;
+    const header = painted.rows[0] ?? "";
+    if (header.includes("▼") !== continues) {
+      markerProblems.push(`${label} layout bottom ${layoutBottom}, map bottom ${bottom}: header "${header.trim()}"`);
+    }
+    const fits = painted.dy >= 2 && !continues;
+    if (fits) checkedFits++;
+
+    for (const hit of painted.hits) {
+      if (hit.x < 0 || hit.y < 2 || hit.x + hit.w > options.width || hit.y + hit.h - 1 > bottom) continue;
+      if (card && overlapsRect(hit, card)) continue;
+      checkedBorders++;
+      const y = hit.y + hit.h - 1;
+      const left = cellAt(hit.x, y);
+      const right = cellAt(hit.x + hit.w - 1, y);
+      if (!bottomLeft.test(left) || !bottomRight.test(right)) {
+        borderProblems.push(`${label} ${hit.id} bottom corners "${left}${right}" at row ${y}`);
+        continue;
+      }
+      for (let x = hit.x + 1; x < hit.x + hit.w - 1; x++) {
+        if (!bottomBorder.test(cellAt(x, y))) {
+          borderProblems.push(`${label} ${hit.id} bottom border "${cellAt(x, y)}" at ${x},${y}`);
+          break;
+        }
+      }
+    }
+
+    const warnRow = painted.rows[height - 2] ?? "";
+    if (!warnRow.trimStart().startsWith("!")) {
+      warningProblems.push(`${label} warning row "${warnRow}"`);
+    }
+    if (card) {
+      let cardBottom = "";
+      for (let x = card.x; x < options.width; x++) cardBottom += cellAt(x, height - 2);
+      if (!cardBottom.startsWith("└") || !cardBottom.includes("┘")) {
+        warningProblems.push(`${label} legend bottom overwritten on the warning row (got "${cardBottom.trimEnd()}")`);
+      }
+      for (let x = card.x; x < options.width; x++) {
+        if (painted.roles[height - 2]?.[x] === "warning") {
+          warningProblems.push(`${label} warning text runs into the legend at ${x},${height - 2}`);
+          break;
+        }
+      }
+    }
+  }
+}
+
+check(`the map area stops above the warning row (${areaProblems.slice(0, 2).join("; ") || "every height"})`, areaProblems.length === 0);
+check(`the cut marker agrees with the map's bottom row (${markerProblems.slice(0, 2).join("; ") || "every height"})`, markerProblems.length === 0);
+check(
+  `a box bottom in the map area keeps its border (${borderProblems.slice(0, 2).join("; ") || `${checkedBorders} borders, ${checkedFits} fitting views`})`,
+  borderProblems.length === 0 && checkedBorders > 0 && checkedFits > 0,
+);
+check(`the warning keeps its own row beside the legend (${warningProblems.slice(0, 2).join("; ") || "every height"})`, warningProblems.length === 0);
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

@@ -9,6 +9,8 @@
  * select twice and open nothing.
  */
 
+import { inLegend, ticketAt, type Painting } from "./render.ts";
+
 /** A press that may still become a click: where it started and what was under it. */
 export interface Press {
   x: number;
@@ -17,6 +19,8 @@ export interface Press {
   id?: string;
   /** True once the pointer travelled far enough to be a pan. */
   moved: boolean;
+  /** True when the press landed on the legend card rather than the map. */
+  chrome?: boolean;
 }
 
 /** The last click, for the double click. */
@@ -42,9 +46,22 @@ export const DOUBLE_CLICK_MS = 450;
 /** How far a press may travel and still be a click rather than a pan, in cells. */
 export const DRAG_CELLS = 1;
 
+/**
+ * The press a left click at a panel cell starts. A press on the legend card is chrome:
+ * it names no ticket, and a release on it is not an empty-map click, so it neither selects
+ * nor clears anything and opens nothing.
+ */
+export function pressAt(painting: Painting, x: number, y: number): Press {
+  const chrome = inLegend(painting, x, y);
+  return { x, y, id: chrome ? undefined : ticketAt(painting, x, y), moved: false, ...(chrome ? { chrome: true } : {}) };
+}
+
 export function resolveClick(press: Press | undefined, last: Click | undefined, now: number): Resolution {
   // A bubbled duplicate of the release that already resolved: keep what it recorded.
   if (!press) return { last };
+  // A press on the legend card is not the map: it keeps the selection, opens nothing and
+  // breaks a pending double click instead of becoming a clear.
+  if (press.chrome) return {};
   // A pan is not a click: it moves the map and leaves the selection alone.
   if (press.moved) return {};
   // A release on empty space takes the selection away. A block that stays bright after the
