@@ -1,4 +1,4 @@
-# opencode-plugin-wayfinder
+# @alexzzzz/opencode-wayfinder-plugin
 
 Draws a [wayfinder](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/1) map as a
 dependency graph inside the opencode TUI: the map issue is a card above the columns, a column is a
@@ -7,7 +7,7 @@ wheel decides how much of a ticket shows: below `1x` a ticket is its state mark 
 `1x` up it is a box with its name, and the arrows are drawn either way.
 
 ```
- opencode-plugin-wayfinder
+ @alexzzzz/opencode-wayfinder-plugin
 
        ┌─✓ t1: grilling──┐              ╔═● t2: prototype═╗              ┌─○ t3: grilling──┐
        │ Map source      ├t2▸──────────▸╢ Graph layout in ╟t3▸──────────▸┤ Node contents   │
@@ -95,7 +95,7 @@ bun run build
 Then add the repository to `plugins` in `~/.config/opencode/cli.json`:
 
 ```json
-"plugins": ["file:///G:/repos/opencode-plugin-wayfinder"]
+"plugins": ["file:///G:/repos/opencode-plugins/opencode-wayfinder-plugin"]
 ```
 
 Restart the TUI, open a session, and run `/wayfinder`. The command needs a session route: from the

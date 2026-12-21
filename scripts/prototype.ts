@@ -77,7 +77,7 @@ const tickets: Ticket[] = [
 ];
 
 const selected = "t006";
-const title = "wayfinder map · opencode-plugin-wayfinder";
+const title = "wayfinder map · @alexzzzz/opencode-wayfinder-plugin";
 
 // The map is a card above the columns, as in a real map.
 const root: Ticket = { id: "m001", title, type: "map", status: "open", blockedBy: [] };

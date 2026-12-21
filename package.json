@@ -1,5 +1,5 @@
 {
-  "name": "opencode-plugin-wayfinder",
+  "name": "@alexzzzz/opencode-wayfinder-plugin",
   "version": "0.1.0",
   "description": "opencode TUI plugin: a wayfinder map as a dependency graph in the terminal",
   "license": "MIT",
@@ -20,7 +20,9 @@
     "typecheck": "tsc --noEmit",
     "verify": "bun scripts/verify-pan.ts && bun scripts/verify-zoom.ts && bun scripts/verify-wheel.ts && bun scripts/verify-color.ts && bun scripts/verify-wires.ts && bun scripts/verify-gaps.ts && bun scripts/verify-click.ts && bun scripts/verify-nav.ts && bun scripts/verify-legend.ts && bun scripts/verify-painting.ts",
     "frames": "bun scripts/prototype.ts",
-    "frames:print": "bun scripts/prototype.ts --print"
+    "frames:print": "bun scripts/prototype.ts --print",
+    "check": "bun run typecheck && bun run verify && bun run build",
+    "publish:registry": "node scripts/publish-registry.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.0.18"

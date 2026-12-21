@@ -13,7 +13,7 @@ await build({
   jsxImportSource: "@opentui/solid",
   external,
   banner: {
-    js: "// opencode-plugin-wayfinder",
+    js: "// @alexzzzz/opencode-wayfinder-plugin",
   },
 })
 

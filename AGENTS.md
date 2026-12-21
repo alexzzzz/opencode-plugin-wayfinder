@@ -1,4 +1,4 @@
-# opencode-plugin-wayfinder
+# @alexzzzz/opencode-wayfinder-plugin
 
 An OpenCode TUI plugin that renders a wayfinder map as a dependency graph in the terminal.
 
