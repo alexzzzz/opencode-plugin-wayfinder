@@ -84,7 +84,7 @@ function typeOf(labels: string[]): TicketType | undefined {
   return undefined;
 }
 
-interface IssueNode {
+export interface GithubIssueNode {
   number: number;
   title: string;
   state: "OPEN" | "CLOSED";
@@ -94,6 +94,21 @@ interface IssueNode {
   labels: { nodes: Array<{ name: string }> };
   assignees: { nodes: Array<{ login: string }> };
   blockedBy: { nodes: Array<{ number: number; state: "OPEN" | "CLOSED" }> };
+}
+
+export interface GithubMapIssue {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED";
+  stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
+  url: string;
+  body: string;
+  subIssues: { nodes: GithubIssueNode[] };
+}
+
+export interface GithubPayload {
+  data?: { repository?: { issue?: GithubMapIssue } };
+  errors?: Array<{ message: string }>;
 }
 
 /**
@@ -107,28 +122,11 @@ function outcomeOf(node: { state: "OPEN" | "CLOSED"; stateReason?: string | null
   return node.stateReason === "NOT_PLANNED" ? "dropped" : "completed";
 }
 
-export async function loadGithubMap(cwd: string, options: { mapNumber?: number } = {}): Promise<Loaded> {
-  const gh = await resolveGh();
-  if (!gh) throw new Error("gh CLI not found — install https://cli.github.com");
-
-  const remote = (await run(gh, ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], cwd)).trim();
-  const [owner, repo] = remote.split("/");
-  if (!owner || !repo) throw new Error(`cannot read the GitHub repository at ${cwd}`);
-
-  const mapNumber =
-    options.mapNumber ??
-    Number(
-      (
-        await run(gh, ["issue", "list", "--label", "wayfinder:map", "--state", "open", "--limit", "1", "--json", "number", "--jq", ".[0].number"], cwd)
-      ).trim(),
-    );
-  if (!Number.isFinite(mapNumber) || mapNumber <= 0) throw new Error("no open issue labelled wayfinder:map in this repository");
-
-  const raw = await run(gh, ["api", "graphql", "-f", `query=${GRAPHQL}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`, "-F", `n=${mapNumber}`], cwd);
-  const payload = JSON.parse(raw) as {
-    data?: { repository?: { issue?: { number: number; title: string; state: "OPEN" | "CLOSED"; stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null; url: string; body: string; subIssues: { nodes: IssueNode[] } } } };
-    errors?: Array<{ message: string }>;
-  };
+/**
+ * Turns one decoded GraphQL response into the map graph. Pure: no `gh`, repository
+ * or network, so fixtures can pin labels, outcomes, sections and warnings.
+ */
+export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote: string): MapGraph {
   if (payload.errors?.length) throw new Error(payload.errors[0]!.message);
   const issue = payload.data?.repository?.issue;
   if (!issue) throw new Error(`issue #${mapNumber} not found in ${remote}`);
@@ -162,7 +160,8 @@ export async function loadGithubMap(cwd: string, options: { mapNumber?: number }
   }
 
   // The map is the root of the graph: every ticket hangs off it, and it is the only
-  // node without a parent.
+  // node without a parent. Source warnings ride on its ticket so the layout and the
+  // frame show them; the graph keeps the same full list for diagnostics.
   const mapOutcome = outcomeOf(issue);
   tickets.unshift({
     id: `gh:${issue.number}`,
@@ -172,9 +171,10 @@ export async function loadGithubMap(cwd: string, options: { mapNumber?: number }
     ...(mapOutcome ? { outcome: mapOutcome } : {}),
     blockedBy: [],
     url: issue.url,
+    warnings,
   });
 
-  const graph: MapGraph = {
+  return {
     id: `gh:${issue.number}`,
     title: issue.title,
     destination: sections.get("destination") ?? "",
@@ -187,6 +187,28 @@ export async function loadGithubMap(cwd: string, options: { mapNumber?: number }
     tickets,
     warnings,
   };
+}
+
+export async function loadGithubMap(cwd: string, options: { mapNumber?: number } = {}): Promise<Loaded> {
+  const gh = await resolveGh();
+  if (!gh) throw new Error("gh CLI not found — install https://cli.github.com");
+
+  const remote = (await run(gh, ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], cwd)).trim();
+  const [owner, repo] = remote.split("/");
+  if (!owner || !repo) throw new Error(`cannot read the GitHub repository at ${cwd}`);
+
+  const mapNumber =
+    options.mapNumber ??
+    Number(
+      (
+        await run(gh, ["issue", "list", "--label", "wayfinder:map", "--state", "open", "--limit", "1", "--json", "number", "--jq", ".[0].number"], cwd)
+      ).trim(),
+    );
+  if (!Number.isFinite(mapNumber) || mapNumber <= 0) throw new Error("no open issue labelled wayfinder:map in this repository");
+
+  const raw = await run(gh, ["api", "graphql", "-f", `query=${GRAPHQL}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`, "-F", `n=${mapNumber}`], cwd);
+  const payload = JSON.parse(raw) as GithubPayload;
+  const graph = parseGithubMap(payload, mapNumber, remote);
 
   return { graph, gh };
 }
