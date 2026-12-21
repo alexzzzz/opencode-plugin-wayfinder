@@ -8,8 +8,8 @@ import { displayWidth } from "./width.ts";
 
 /**
  * The key for the marks: a card in the bottom-right corner, one entry per row, drawn
- * last so it sits on top of the chrome rather than pushing it around. The map stops
- * above it, so a ticket is never covered by the key.
+ * last so it sits on top of the map. A ticket behind the card is off the visible map:
+ * pointer and wheel resolution ignore the card's cells rather than naming that ticket.
  *
  * The statuses are the map's own language and stay longest; `map` and `selected` are the
  * extras, and a short panel drops them before it drops a status, and drops the card

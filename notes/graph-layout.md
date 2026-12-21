@@ -12,12 +12,12 @@ Frames produced by the prototype are in [frames.txt](./frames.txt). Rebuild them
 | File | Role |
 | --- | --- |
 | `src/layout.ts` | Pure layout: layering, ordering, edge routing and layout warnings, plus `frontierOf`, `shortId` and `measureColumns`. No terminal, no renderer. |
-| `src/width.ts` | Pure display width: splits text into grapheme clusters and measures terminal columns, with wide East Asian and emoji clusters as two columns, combining marks as zero, and narrow text as one. |
+| `src/width.ts` | Pure display width: splits text into grapheme clusters and measures terminal columns with the runtime's terminal width facility (`Bun.stringWidth`), with wide East Asian and emoji clusters as two columns, combining marks as zero, and narrow text as one. |
 | `src/grid.ts` | Cell grid with box-drawing glyph merge, display-width text and line runs, clipping, wrapping, rows and cell roles. The grid keeps one entry per terminal column, with an empty continuation cell after a wide glyph. |
 | `src/paint.ts` | Host-agnostic panel paint: writes the cell grid to a paint sink as one whole grapheme cluster per non-continuation cell at its grid column, preserving each cell's colours. |
 | `src/legend.ts` | Legend card: plans its rows for the panel height and draws the key in the bottom-right corner. |
-| `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, one rectangle per ticket, the layout, its offset, and the view it was built for. |
-| `src/map.ts` | The map model (`MapGraph`), the map-body section parser (`parseSections`, `bullets`), and the ticket warning formatter (`ticketWarning`). |
+| `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, one rectangle per ticket, the layout, its offset, its map area, and the view it was built for. |
+| `src/map.ts` | The map model (`MapGraph`) and the ticket warning formatter (`ticketWarning`). |
 | `src/source/github.ts` | GitHub source: `gh` discovery, one GraphQL request per refresh, the pure `parseGithubMap` payload parser, and type-label and collection-limit warnings. |
 | `src/view.ts` | Pure view maths: selection compensation and zooming around a pointer, with no Solid or plugin state. |
 | `src/cursor.ts` | Zoom-to-pointer pin maths: the ticket under the pointer and the screen cell to keep there. |
@@ -58,20 +58,23 @@ edge gets its own row on both borders: blockers enter at rows of their own, depe
 of their own, placed top to bottom in the order of the boxes they lead to, so two edges of one box
 never cross and a box with three blockers reads as three arrows instead of one line that splits. The
 port is the border cell itself, so a connector that lands turns the frame into `├` or `┤` (and `╟` or
-`╢` on the selected box); a glyph is one cell and its own port, so the line stops in the cell beside
-it and the arrowhead goes in that cell, touching the mark.
+`╢` on the selected box); a glyph's port sits in the free cell beside its label, and the label grows
+rows to give every edge its own port cell on each side, repeating its mark and id on every port row
+so the arrowhead lands beside the ticket's label, touching it.
 
-The router holds one rule: two wires never use one cell in the same direction. A wire leaves on its
-source port's row, runs down its own lane in the gap, and enters on its target port's row; when a
-lone wire's entry row is another wire's exit row, the two runs would merge into a single line, which
-is how a map came to draw nine dependencies as one wire. So the lanes of a gap are ordered by a rule
-first and by target row second: a wire whose exit stands on another wire's entry row takes a lane
-left of it, and a pair of rows that point at each other bends one wire instead. A wire that skips a
-column picks its corridor row from the rows no port run of another wire uses, and a map that runs out
-of rows grows one; the router never falls back to sharing a cell. Wires still cross, and a crossing
-is honest: two wires meet in one cell and read as a crossing, while two wires along one row read as
-one wire. Cells hold a bitmask of the lines passing through them and render as the matching glyph
-(`┼`, `├`, `─`, …), so crossings and junctions appear without special cases.
+The router holds one rule at both zoom levels: two wires never use one cell in the same direction.
+A wire leaves on its source port's row, runs down its own lane in the gap, and enters on its target
+port's row; when a lone wire's entry row is another wire's exit row, the two runs would merge into a
+single line, which is how a map came to draw nine dependencies as one wire. So the lanes of a gap are
+ordered by a rule first and by target row second: a wire whose exit stands on another wire's entry
+row takes a lane left of it, and a pair of rows that point at each other bends one wire instead. A
+wire that skips a column picks its corridor row from the rows no port run of another wire uses, and
+a map that runs out of rows grows one. When a gap still cannot hold a wire after widening, the layout
+throws instead of laying the wire over another cell, so it never falls back to sharing a cell
+silently. Wires still cross, and a crossing is honest: two wires meet in one cell and read as a
+crossing, while two wires along one row read as one wire. Cells hold a bitmask of the lines passing
+through them and render as the matching glyph (`┼`, `├`, `─`, …), so crossings and junctions appear
+without special cases.
 
 A box grows a row for every edge that meets it, up to the height its name needs; that height is what
 lets the ports stay apart. In the box level every dependency names its target at its exit: the box
@@ -185,15 +188,13 @@ network or repository behind it, so fixture checks can pin what the parser does.
   guessed.
 - **Closure.** A closed ticket is done by default; GitHub's `stateReason: NOT_PLANNED` makes it
   dropped, and the `wayfinder:cancelled` label overrides the outcome to dropped.
-- **Map body.** `parseSections` and `bullets` in `src/map.ts` split the map issue body into its
-  `## Section` parts: destination, notes, decisions so far, fog (not yet specified) and out of
-  scope. They stay on the map graph; the frame does not draw them.
 - **Warnings.** The query asks for `totalCount` beside the nodes of sub-issues, labels, assignees
   and blockers. When the returned node count is smaller than `totalCount`, the parser adds a
   warning naming the issue and collection (for example `#12 labels truncated: 20 of 23 returned`).
-  There is no automatic pagination: refresh stays one request per cycle. Source warnings ride on the
-  map ticket's `warnings`, which `layoutGraph` collects into the layout warnings; the frame's
-  warning row shows the first one, and the graph keeps the full list for diagnostics.
+  There is no automatic pagination: refresh stays one request per cycle. Source warnings stay on the
+  map graph and are passed to the painting as view input, separate from the ticket list. The warning
+  row joins a failed-refresh error, the source warnings and the layout's own warnings, and clips the
+  line to the room left of the legend card; the graph keeps the full source list for diagnostics.
 
 ## Related tickets
 

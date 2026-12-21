@@ -27,10 +27,10 @@ import {
   type LayoutNode,
   type Ticket,
 } from "./layout.ts";
-import { clip, Frame, wrap, type Role } from "./grid.ts";
+import { clip, Frame, wrap, type Role, type Segment } from "./grid.ts";
 import { drawLegend, legendPlan, type LegendEntry, type Rect } from "./legend.ts";
 import { DEFAULT_ZOOM, formatZoom, isDefaultZoom, spaced } from "./zoom.ts";
-import { pinAt, type Target } from "./cursor.ts";
+import { pinAt, type Pin, type Target } from "./cursor.ts";
 import { displayWidth } from "./width.ts";
 
 /**
@@ -60,9 +60,11 @@ function footer(frame: Frame, keys: string) {
 
 /** Rows the map keeps for itself, whatever the card wants. */
 const MIN_MAP_ROWS = 6;
-/** Rows the map may use: the panel minus the header, the warning row and the footer. */
+/** Rows the map may use: the panel minus the header, the clear row under it, the warning
+ *  row and the footer. The map stops above the warning row, so the bottom border of a
+ *  box is never erased by chrome. */
 export function mapArea(height: number): number {
-  return Math.max(MIN_MAP_ROWS, height - 3);
+  return Math.max(MIN_MAP_ROWS, height - 4);
 }
 
 /**
@@ -139,6 +141,10 @@ export interface ViewOptions {
   panY?: number;
   /** Spacing scale; the graph is drawn at natural size at 1. */
   zoom?: number;
+  /** Message from a failed refresh, shown on the warning row while the last map stays. */
+  error?: string;
+  /** Source warnings from outside the layout, shown beside the layout's own warnings. */
+  warnings?: readonly string[];
 }
 
 /**
@@ -155,6 +161,8 @@ export function viewOptions(options: ViewOptions) {
     panX: options.panX ?? 0,
     panY: options.panY ?? 0,
     zoom: options.zoom ?? DEFAULT_ZOOM,
+    error: options.error ?? "",
+    warnings: options.warnings ?? [],
   };
 }
 
@@ -163,6 +171,14 @@ export type ResolvedView = ReturnType<typeof viewOptions>;
 
 /** The fields a view is made of, read from the builder so no list has to be kept by hand. */
 const VIEW_FIELDS = Object.keys(viewOptions({ width: 0, height: 0, title: "", selected: "" })) as (keyof ResolvedView)[];
+
+/** Field equality for views: warning lists compare by their entries, the rest by value. */
+function sameField(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => value === right[index]);
+  }
+  return left === right;
+}
 
 /** Header label for the zoom, shown only when it is not the default. */
 function zoomLabel(zoom: number): string {
@@ -177,7 +193,7 @@ function zoomLabel(zoom: number): string {
 export function sameView(one: ViewOptions, other: ViewOptions): boolean {
   const left = viewOptions(one);
   const right = viewOptions(other);
-  return VIEW_FIELDS.every((field) => left[field] === right[field]);
+  return VIEW_FIELDS.every((field) => sameField(left[field], right[field]));
 }
 
 /**
@@ -346,19 +362,17 @@ function markRole(ticket: Ticket, frontier: Set<string>): Role {
   return frontier.has(ticket.id) ? "ready" : "blocked";
 }
 
-/** Far out: the ticket's mark and its number, one row. The mark keeps its state colour
- *  and the number takes the accent when the ticket is selected, so selection is visible
- *  without inventing a state. */
+/** Far out: the ticket's mark and its number on one row. A ticket with several ports is
+ *  tall enough for one wire per row, so the same label is painted on every port row: a
+ *  wire or arrowhead that lands beside a blank cell would look disconnected from its
+ *  ticket. The mark keeps its state colour and the number takes the accent when the ticket
+ *  is selected, so selection is visible without inventing a state. */
 function drawGlyph(frame: Frame, entry: Ticket, node: LayoutNode, frontier: Set<string>, selected: boolean) {
-  frame.runs(
-    node.x,
-    node.y,
-    [
-      [`${statusGlyph(entry, frontier)} `, markRole(entry, frontier)],
-      [shortId(entry.id), selected ? "selected" : "chrome"],
-    ],
-    node.w,
-  );
+  const parts: Segment[] = [
+    [`${statusGlyph(entry, frontier)} `, markRole(entry, frontier)],
+    [shortId(entry.id), selected ? "selected" : "chrome"],
+  ];
+  for (let y = node.y; y < node.y + node.h; y++) frame.runs(node.x, y, parts, node.w);
 }
 
 /**
@@ -421,8 +435,28 @@ export interface Painting {
    *  layout's cells adds this deliberately. */
   dx: number;
   dy: number;
+  /** Rows the map owns between the header and the warning row. */
+  area: number;
   /** The view this painting was built for, every option resolved. */
   options: ResolvedView;
+}
+
+/**
+ * Whether a panel cell lies inside the legend card. The card is chrome painted over the
+ * map, so a cell under it names no ticket and takes no wheel anchor.
+ */
+export function inLegend(painting: Painting, x: number, y: number): boolean {
+  const card = painting.legend;
+  return card !== undefined && x >= card.x && x < card.x + card.width && y >= card.y && y < card.y + card.height;
+}
+
+/**
+ * The ticket pin under a panel cell, or none. A pointer on the legend card is on chrome,
+ * not on a hidden ticket, so it resolves to no target.
+ */
+export function pinInPainting(painting: Painting, x: number, y: number): Pin | undefined {
+  if (inLegend(painting, x, y)) return undefined;
+  return pinAt(painting.hits, x, y);
 }
 
 /**
@@ -431,7 +465,7 @@ export interface Painting {
  * selection instead. Both the panel and the check read this one answer.
  */
 export function ticketAt(painting: Painting, x: number, y: number): string | undefined {
-  const pin = pinAt(painting.hits, x, y);
+  const pin = pinInPainting(painting, x, y);
   return pin?.fx === undefined ? undefined : pin.id;
 }
 
@@ -510,9 +544,14 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   footer(frame, "wheel zoom  drag pans  enter open  q close");
   const legend = legendPlan(view.height);
   const card = drawLegend(frame, legend);
-  if (map.layout.warnings.length) {
-    const room = legend.entries.length ? view.width - legend.width - 3 : view.width - 2;
-    frame.text(1, view.height - 2, clip(`! ${map.layout.warnings[0]}`, room), room, "warning");
+  // The warning row carries every problem the view knows about: a failed refresh first,
+  // then source warnings passed by the caller, then the layout's own warnings. Each keeps
+  // its place before the clip, so the row shows as many as fit and never paints over the
+  // legend card's cells.
+  const warnings = [view.error, ...view.warnings, ...map.layout.warnings].filter((warning) => warning.length > 0);
+  if (warnings.length) {
+    const room = Math.max(0, card ? card.x - 2 : view.width - 2);
+    frame.text(1, view.height - 2, clip(`! ${warnings.join(" · ")}`, room), room, "warning");
   }
   return {
     rows: frame.rows(),
@@ -523,6 +562,7 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
     layout: map.layout,
     dx: map.dx,
     dy: map.dy,
+    area: map.area,
     options: view,
   };
 }

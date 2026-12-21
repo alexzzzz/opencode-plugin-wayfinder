@@ -8,7 +8,7 @@
  */
 
 import { join } from "node:path";
-import { parseSections, bullets, type MapGraph } from "../map.ts";
+import type { MapGraph } from "../map.ts";
 import type { Ticket, TicketType } from "../layout.ts";
 
 const TYPES: TicketType[] = ["research", "prototype", "grilling", "task"];
@@ -16,7 +16,7 @@ const TYPES: TicketType[] = ["research", "prototype", "grilling", "task"];
 export const GRAPHQL = `query($owner:String!,$repo:String!,$n:Int!){
   repository(owner:$owner,name:$repo){
     issue(number:$n){
-      number title state stateReason url body
+      number title state stateReason url
       subIssues(first:100){
         totalCount
         nodes{
@@ -109,7 +109,6 @@ export interface GithubMapIssue {
   state: "OPEN" | "CLOSED";
   stateReason?: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | null;
   url: string;
-  body: string;
   subIssues: GithubCollection<GithubIssueNode>;
 }
 
@@ -141,7 +140,7 @@ function truncationWarning(scope: string, collection: string, returned: number, 
 
 /**
  * Turns one decoded GraphQL response into the map graph. Pure: no `gh`, repository
- * or network, so fixtures can pin labels, outcomes, sections and warnings.
+ * or network, so fixtures can pin labels, outcomes and warnings.
  */
 export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote: string): MapGraph {
   if (payload.errors?.length) throw new Error(payload.errors[0]!.message);
@@ -149,7 +148,6 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
   if (!issue) throw new Error(`issue #${mapNumber} not found in ${remote}`);
 
   const warnings: string[] = [];
-  const sections = parseSections(issue.body ?? "");
   const tickets: Ticket[] = [];
 
   const subIssuesWarning = truncationWarning(`#${issue.number}`, "sub-issues", issue.subIssues.nodes.length, issue.subIssues.totalCount);
@@ -185,8 +183,8 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
   }
 
   // The map is the root of the graph: it is the map card above the tickets and the only
-  // card of its kind. Source warnings ride on its ticket so the layout and the frame show
-  // them; the graph keeps the same full list for diagnostics.
+  // card of its kind. Source warnings stay on the graph and reach the painting as view
+  // input, separate from the ticket list.
   const mapOutcome = outcomeOf(issue);
   tickets.unshift({
     id: `gh:${issue.number}`,
@@ -196,17 +194,11 @@ export function parseGithubMap(payload: GithubPayload, mapNumber: number, remote
     ...(mapOutcome ? { outcome: mapOutcome } : {}),
     blockedBy: [],
     url: issue.url,
-    warnings,
   });
 
   return {
     id: `gh:${issue.number}`,
     title: issue.title,
-    destination: sections.get("destination") ?? "",
-    notes: sections.get("notes") ?? "",
-    decisions: bullets(sections.get("decisions so far")),
-    fog: bullets(sections.get("not yet specified")),
-    outOfScope: bullets(sections.get("out of scope")),
     url: issue.url,
     tickets,
     warnings,

@@ -34,6 +34,10 @@ check(
   displayWidth(COMBINING) === 1 && graphemes(COMBINING).length === 1 && graphemes(COMBINING)[0] === COMBINING && clusterWidth(COMBINING) === 1,
 );
 check("mixed text sums display columns", displayWidth(`a中b🚀${COMBINING}`) === 7);
+check(
+  "ambiguous-width and presentation symbols use the runtime terminal width",
+  displayWidth("©") === 1 && displayWidth("©™⚠☀↔☺") === 6 && displayWidth("⚠️") === 2 && displayWidth("⚠\uFE0E") === 1,
+);
 
 // Clipping and wrapping measure display columns and never split a cluster.
 const clippedCjk = clip("中文字符", 5);
@@ -87,26 +91,27 @@ const tickets: Ticket[] = [
   { id: "gh:4", title: "Fix 🐛 bug in 📐 layout", type: "task", status: "open", blockedBy: ["gh:2"] },
   { id: "gh:5", title: `Family ${FAMILY} and cafe${COMBINING} ${FLAG}`, type: "research", status: "open", blockedBy: ["gh:3"] },
 ];
+const sourceWarnings = ["宽字符警告 ⚠️ 这是一条很长的警告，用来检查截断和面板宽度对齐是否正确"];
 const root: Ticket = {
   id: "gh:100",
   title: mapTitle,
   type: "map",
   status: "open",
   blockedBy: [],
-  warnings: ["宽字符警告 ⚠️ 这是一条很长的警告，用来检查截断和面板宽度对齐是否正确"],
 };
 const graph = [root, ...tickets];
 const titleOf = new Map(graph.map((ticket) => [ticket.id, ticket.title]));
 
 const views = [
-  { width: 240, height: 60, title: mapTitle, selected: "gh:1", zoom: 2 },
-  { width: 160, height: 50, title: mapTitle, selected: "gh:4", zoom: 1 },
+  { width: 240, height: 60, title: mapTitle, selected: "gh:1", zoom: 2, warnings: sourceWarnings },
+  { width: 160, height: 50, title: mapTitle, selected: "gh:4", zoom: 1, warnings: sourceWarnings },
   {
     width: 80,
     height: 30,
     title: "超长标题 🚀 用于截断的宽字符文本 中文标题测试 再来一段更长的中文标题用于截断",
     selected: "gh:1",
     zoom: 1.5,
+    warnings: sourceWarnings,
   },
 ] as const;
 
@@ -172,7 +177,7 @@ for (const view of views) {
   }
 
   // The warning row is a clipped text line too.
-  if (painted.layout.warnings.length) {
+  if (painted.options.warnings.length) {
     const warningRow = painted.rows[view.height - 2] ?? "";
     if (!warningRow.trimStart().startsWith("!")) {
       rowProblems.push(`${label} warning row is missing (got "${warningRow}")`);
@@ -247,6 +252,58 @@ check(
   generous.hits.every((hit) => hit.x >= 0 && hit.x + hit.w <= generousView.width && hit.y >= 0 && hit.y + hit.h <= generousView.height) &&
     checkedBoxes >= generous.hits.length,
 );
+
+// The average-name box width counts display columns: a wide title as long as an ASCII
+// title of the same display width gets the same box, and an average wide name still fits
+// in two body lines instead of forcing the box taller.
+const wideAverage = "地".repeat(30);
+const wideAverageWidth = displayWidth(wideAverage);
+const widthOptions = { width: 120, height: 20, title: "width check", selected: "t1", zoom: 1 };
+const wideBox = paintMap(
+  [{ id: "t1", title: wideAverage, type: "task", status: "open", blockedBy: [] }],
+  widthOptions,
+).hits[0]!;
+const asciiBox = paintMap(
+  [{ id: "t1", title: "a".repeat(wideAverageWidth), type: "task", status: "open", blockedBy: [] }],
+  widthOptions,
+).hits[0]!;
+check(
+  `a wide average name sizes its box by display columns (${wideBox.w} wide vs ${asciiBox.w} ASCII, ${wideBox.h} rows)`,
+  wideAverageWidth === 60 && wideBox.w === asciiBox.w && wideBox.h <= 4 && asciiBox.h <= 4,
+);
+
+// A run of CJK characters wraps by display width and grows its box taller instead of
+// spilling past its border or into its neighbour.
+const cjkRun = "日本語のタイトルです";
+const cjkWrapped = paintMap(
+  [{ id: "t1", title: cjkRun, type: "task", status: "open", blockedBy: [] }],
+  { width: 60, height: 20, title: "cjk wrap", selected: "t1", zoom: 1 },
+);
+const cjkBox = cjkWrapped.hits[0]!;
+const cjkBodyLines = Array.from({ length: cjkBox.h - 2 }, (_, index) =>
+  (cjkWrapped.cells[cjkBox.y + 1 + index] ?? []).slice(cjkBox.x + 1, cjkBox.x + cjkBox.w - 1).join("").trim(),
+).filter(Boolean);
+check(
+  `a run of CJK characters wraps whole inside a taller box (${cjkBox.h} rows: ${cjkBodyLines.join(" | ")})`,
+  cjkBox.h > 3 &&
+    cjkBodyLines.length > 1 &&
+    cjkBodyLines.every((line) => displayWidth(line) <= cjkBox.w - 4) &&
+    strip(cjkBodyLines.join("")) === strip(cjkRun) &&
+    /[└╚]/.test(cjkWrapped.cells[cjkBox.y + cjkBox.h - 1]?.[cjkBox.x] ?? ""),
+);
+
+// Painted text never carries a replacement character or a lone surrogate.
+const loneSurrogates: string[] = [];
+for (const view of views) {
+  const painted = paintMap(graph, view);
+  for (let y = 0; y < painted.rows.length; y++) {
+    const row = painted.rows[y] ?? "";
+    if (row.includes("\uFFFD") || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(row)) {
+      loneSurrogates.push(`${view.width}x${view.height}@${view.zoom} row ${y}`);
+    }
+  }
+}
+check(`no painted row holds a lone surrogate or replacement character (${loneSurrogates.slice(0, 3).join("; ") || "clean"})`, loneSurrogates.length === 0);
 
 const narrow = paintMap(graph, views[2]);
 check(

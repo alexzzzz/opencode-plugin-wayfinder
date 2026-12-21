@@ -1,7 +1,7 @@
 /**
  * The GitHub source turns one decoded GraphQL payload into the map graph, with no `gh`
  * process, network or repository behind it. These fixtures pin what the parser does with
- * labels, closures, outcomes and missing map sections, and follow the source warnings
+ * labels, closures, outcomes, the map root and warnings, and follow the source warnings
  * through the painting entry point onto the frame's warning row.
  */
 
@@ -51,57 +51,37 @@ const node = (number: number, options: NodeOptions = {}): GithubIssueNode => ({
   },
 });
 
-const SECTIONS = [
-  "## Destination",
-  "A map that tells the truth.",
-  "",
-  "## Notes",
-  "Read the map before starting a ticket.",
-  "",
-  "## Decisions so far",
-  "- Keep one GitHub request",
-  "- Show every source warning",
-  "",
-  "## Not yet specified",
-  "- How many warnings fit",
-  "",
-  "## Out of scope",
-  "- Paginating GitHub",
-].join("\n");
-
-const issue = (nodes: GithubIssueNode[], body: string, subIssuesTotal?: number): GithubMapIssue => ({
+const issue = (nodes: GithubIssueNode[], subIssuesTotal?: number): GithubMapIssue => ({
   number: MAP,
   title: "Audit fixes",
   state: "OPEN",
   stateReason: null,
   url: `https://github.com/${REMOTE}/issues/${MAP}`,
-  body,
   subIssues: {
     ...(subIssuesTotal !== undefined ? { totalCount: subIssuesTotal } : {}),
     nodes,
   },
 });
 
-const payload = (nodes: GithubIssueNode[] = [], body = SECTIONS, subIssuesTotal?: number): GithubPayload => ({
-  data: { repository: { issue: issue(nodes, body, subIssuesTotal) } },
+const payload = (nodes: GithubIssueNode[] = [], subIssuesTotal?: number): GithubPayload => ({
+  data: { repository: { issue: issue(nodes, subIssuesTotal) } },
 });
 
 const parse = (input: GithubPayload = payload()) => parseGithubMap(input, MAP, REMOTE);
 
 const warningRowFor = (graph: ReturnType<typeof parse>) => {
   const view = { width: 160, height: 40, title: graph.title, selected: graph.tickets[0]?.id ?? "", zoom: 1 };
-  const painting = paintMap(graph.tickets, view);
+  const painting = paintMap(graph.tickets, { ...view, warnings: graph.warnings });
   return { painting, row: painting.rows[view.height - 2] ?? "" };
 };
 
 const rowShows = (graph: ReturnType<typeof parse>, warning: string | undefined) => {
   if (!warning) return false;
-  const mapCard = graph.tickets.find((ticket) => ticket.type === "map");
   const { painting, row } = warningRowFor(graph);
   return (
     graph.warnings.includes(warning) &&
-    mapCard?.warnings?.includes(warning) === true &&
-    painting.layout.warnings.includes(warning) &&
+    painting.options.warnings.includes(warning) &&
+    painting.layout.warnings.length === 0 &&
     row.includes(`! ${warning}`)
   );
 };
@@ -192,28 +172,53 @@ check(
   outcomeOf(204)?.status === "open" && outcomeOf(204)?.outcome === undefined,
 );
 
-// The parsed map sections remain part of the model contract, and sections absent from
-// the body read as empty rather than carrying stale or guessed text.
-const sections = parse(payload([], SECTIONS));
+// The map root is the graph's root and the only map ticket: its title, url, status,
+// outcome, empty blockers and warnings map along with the graph-level fields. With no
+// sub-issues the graph holds only that open map card.
+const empty = parse(payload());
+const root = empty.tickets[0];
 check(
-  "the destination and notes come from their map sections",
-  sections.destination === "A map that tells the truth." &&
-    sections.notes === "Read the map before starting a ticket.",
+  `empty sub-issues produce an open map-only graph (got ${empty.tickets.map((ticket) => `${ticket.id}/${ticket.type}/${ticket.status}`).join(", ") || "none"})`,
+  empty.tickets.length === 1 &&
+    root?.id === `gh:${MAP}` &&
+    root?.type === "map" &&
+    root?.status === "open" &&
+    root?.outcome === undefined &&
+    root?.title === "Audit fixes" &&
+    root?.url === `https://github.com/${REMOTE}/issues/${MAP}` &&
+    root?.blockedBy.length === 0 &&
+    root?.warnings === undefined,
 );
 check(
-  `decisions, fog and out-of-scope bullets come from their map sections (got ${JSON.stringify([sections.decisions, sections.fog, sections.outOfScope])})`,
-  JSON.stringify(sections.decisions) === JSON.stringify(["Keep one GitHub request", "Show every source warning"]) &&
-    JSON.stringify(sections.fog) === JSON.stringify(["How many warnings fit"]) &&
-    JSON.stringify(sections.outOfScope) === JSON.stringify(["Paginating GitHub"]),
+  `the map root carries its id, title and url on the graph, with warnings kept off the ticket list (got ${empty.tickets.length} ticket, ${empty.id}, ${empty.title}, ${empty.url})`,
+  empty.tickets.length === 1 &&
+    empty.id === `gh:${MAP}` &&
+    empty.title === "Audit fixes" &&
+    empty.url === `https://github.com/${REMOTE}/issues/${MAP}` &&
+    empty.warnings.length === 0,
 );
-const bare = parse(payload([], "The body has no map sections at all."));
+const closedMap = parse({
+  data: {
+    repository: {
+      issue: {
+        ...issue([]),
+        state: "CLOSED",
+        stateReason: "NOT_PLANNED",
+      },
+    },
+  },
+});
+const closedRoot = closedMap.tickets[0];
 check(
-  "missing map sections read as empty",
-  bare.destination === "" && bare.notes === "" && bare.decisions.length === 0 && bare.fog.length === 0 && bare.outOfScope.length === 0,
+  `a closed map root keeps its closed status and outcome (got ${closedRoot?.status}/${closedRoot?.outcome})`,
+  closedMap.tickets.length === 1 &&
+    closedRoot?.type === "map" &&
+    closedRoot?.status === "closed" &&
+    closedRoot?.outcome === "dropped",
 );
 
-// An untyped sub-issue is excluded and named in a warning; the warning also rides on
-// the map card so the layout and frame can show it.
+// An untyped sub-issue is excluded and named in a warning; the warning stays on the
+// graph rather than riding on the map card, so it reaches the painting as view input.
 const untyped = parse(
   payload([
     node(301, { labels: ["wayfinder:task"] }),
@@ -237,35 +242,32 @@ check(
 );
 const mapCard = untyped.tickets.find((ticket) => ticket.type === "map");
 check(
-  "source warnings ride on the map card's warning field",
-  mapCard?.warnings !== undefined &&
-    mapCard.warnings.length === untyped.warnings.length &&
-    mapCard.warnings.every((warning, index) => warning === untyped.warnings[index]),
+  "source warnings stay on the graph, not on the map ticket",
+  mapCard?.warnings === undefined && untyped.warnings.length === 4,
 );
 
-// The parsed tickets go through the painting entry point: the warning reaches the
-// frame's warning row without a ticket-id prefix, while the graph keeps every warning
-// although the row shows only one line.
+// The parsed tickets go through the painting entry point with the graph's warnings as
+// view input: the warnings reach the frame's row without a ticket-id prefix and stay
+// separate from the layout's own warning list.
 const untypedView = { width: 160, height: 40, title: untyped.title, selected: "gh:301", zoom: 1 };
-const untypedPainting = paintMap(untyped.tickets, untypedView);
+const untypedPainting = paintMap(untyped.tickets, { ...untypedView, warnings: untyped.warnings });
 const untypedRow = untypedPainting.rows[untypedView.height - 2] ?? "";
 check(
   `the frame's warning row shows the source warning (got "${untypedRow.trim()}")`,
   untypedRow.includes(`! ${untypedWarnings[0]}`),
 );
-check(`map-card warnings render without a ticket-id prefix (got "${untypedRow.trim()}")`, !untypedRow.includes(`! gh:${MAP}:`));
+check(`source warnings render without a ticket-id prefix (got "${untypedRow.trim()}")`, !untypedRow.includes(`! gh:${MAP}:`));
 check(
-  "the frame shows one warning line while the graph keeps every source warning",
+  "the frame receives every source warning as view input while the layout list stays empty",
   untypedWarnings.length === 4 &&
-    !untypedRow.includes("#303") &&
-    !untypedRow.includes("#304") &&
-    !untypedRow.includes("#305") &&
-    untypedPainting.layout.warnings.length === 4 &&
-    untypedWarnings.every((warning) => untypedPainting.layout.warnings.includes(warning)),
+    untypedRow.includes("#303") &&
+    untypedPainting.options.warnings.length === 4 &&
+    untypedWarnings.every((warning) => untypedPainting.options.warnings.includes(warning)) &&
+    untypedPainting.layout.warnings.length === 0,
 );
 
 // Layout warnings from a cycle and from a blocker outside the map stay alongside the
-// source warning, with their existing text, even though the row shows the first one.
+// source warning, and both kinds appear together on the warning row when they fit.
 const combined = parse(
   payload([
     node(401, { labels: ["wayfinder:task"], blockedBy: [402] }),
@@ -275,18 +277,21 @@ const combined = parse(
   ]),
 );
 const combinedView = { width: 180, height: 44, title: combined.title, selected: "gh:403", zoom: 2 };
-const combinedPainting = paintMap(combined.tickets, combinedView);
+const combinedPainting = paintMap(combined.tickets, { ...combinedView, warnings: combined.warnings });
 const combinedWarnings = combinedPainting.layout.warnings;
+const combinedSource = combinedPainting.options.warnings;
 check(
   `layout warnings appear alongside source warnings (got ${combinedWarnings.join("; ")})`,
-  combinedWarnings.includes("#404 has no wayfinder:<type> label") &&
+  combinedSource.includes("#404 has no wayfinder:<type> label") &&
     combinedWarnings.includes("cycle: gh:401 -> gh:402 -> gh:401") &&
     combinedWarnings.includes('unknown blocker "gh:999" on gh:403'),
 );
 const combinedRow = combinedPainting.rows[combinedView.height - 2] ?? "";
 check(
-  `the combined map still shows a source warning first (got "${combinedRow.trim()}")`,
-  combinedRow.includes("! #404 has no wayfinder:<type> label") && !combinedRow.includes("gh:401 ->"),
+  `the warning row shows source and layout warnings together (got "${combinedRow.trim()}")`,
+  combinedRow.includes("! #404 has no wayfinder:<type> label") &&
+    combinedRow.includes("cycle: gh:401 -> gh:402 -> gh:401") &&
+    combinedRow.includes('unknown blocker "gh:999" on gh:403'),
 );
 
 // A ticket's own warning keeps its ticket-id prefix while the map card's stays bare.
@@ -325,7 +330,6 @@ const healthyTotals = parse(
       }),
       node(602, { labels: ["wayfinder:research"], labelsTotal: 1, assigneesTotal: 0, blockedByTotal: 0 }),
     ],
-    SECTIONS,
     2,
   ),
 );
@@ -354,7 +358,7 @@ const truncationCase = (
 
 // Fewer returned nodes than totalCount for each collection warns on the map card and reaches
 // the frame's warning row through the painting entry point.
-const truncatedSubIssues = parse(payload([node(611, { labels: ["wayfinder:task"] })], SECTIONS, 5));
+const truncatedSubIssues = parse(payload([node(611, { labels: ["wayfinder:task"] })], 5));
 truncationCase(
   truncatedSubIssues,
   "sub-issues",
@@ -381,7 +385,7 @@ truncationCase(truncatedAssignees, "assignees", "the ticket and collection", "#6
 
 // An untyped sub-issue and a truncated collection both keep their warnings in the graph,
 // while the frame's warning row still shows a source warning.
-const untypedAndTruncated = parse(payload([node(651), node(652, { labels: ["wayfinder:task"] })], SECTIONS, 3));
+const untypedAndTruncated = parse(payload([node(651), node(652, { labels: ["wayfinder:task"] })], 3));
 const bothWarnings = untypedAndTruncated.warnings;
 const truncatedWarning = bothWarnings.find((warning) => warning.includes("sub-issues"));
 const untypedWarning = bothWarnings.find((warning) => warning.includes("#651") && warning.includes("wayfinder:<type>"));
@@ -392,14 +396,59 @@ check(
 );
 const bothMapCard = untypedAndTruncated.tickets.find((ticket) => ticket.type === "map");
 check(
-  "both warnings stay on the map card and in the graph",
-  bothWarnings.every((warning) => bothMapCard?.warnings?.includes(warning) === true) &&
-    bothWarnings.every((warning) => bothRow.painting.layout.warnings.includes(warning)),
+  "both warnings stay on the graph and reach the painting as view input",
+  bothWarnings.every((warning) => bothMapCard?.warnings === undefined && bothRow.painting.options.warnings.includes(warning)) &&
+    bothMapCard?.warnings === undefined &&
+    bothRow.painting.layout.warnings.length === 0,
 );
 check(
-  `the warning row shows a source warning when both are present (got "${bothRow.row.trim()}")`,
+  `the warning row shows both source warnings when they fit (got "${bothRow.row.trim()}")`,
   bothRow.row.trimStart().startsWith("! ") &&
-    bothWarnings.some((warning) => bothRow.row.includes(`! ${warning}`)),
+    bothWarnings.every((warning) => bothRow.row.includes(warning)),
+);
+
+// A long source warning shares the warning row with layout warnings and is clipped to the
+// room left of the legend card: the card's cells stay exactly as they were without it.
+const longWarning = "a source warning long enough to run under the legend card on the right";
+const warningTickets = (): Ticket[] => [
+  { id: `gh:${MAP}`, title: "Audit fixes", type: "map", status: "open", blockedBy: [] },
+  { id: "gh:701", title: "Warning row owner", type: "task", status: "open", blockedBy: ["gh:999"] },
+];
+const warningView = { width: 80, height: 30, title: "warning clipping", selected: "gh:701", zoom: 1 };
+const longPainting = paintMap(warningTickets(), { ...warningView, warnings: [longWarning] });
+const plainPainting = paintMap(warningTickets(), warningView);
+const warningCard = longPainting.legend;
+const warningRow = longPainting.rows[warningView.height - 2] ?? "";
+const layoutWarning = longPainting.layout.warnings.find((warning) => warning.includes('unknown blocker "gh:999"'));
+check(
+  `a source warning shares the warning row with layout warnings (got "${warningRow.trim()}")`,
+  longPainting.options.warnings.includes(longWarning) &&
+    layoutWarning !== undefined &&
+    warningRow.trimStart().startsWith("! a source warning"),
+);
+const cardCovered: string[] = [];
+if (!warningCard) cardCovered.push("no legend card");
+else {
+  for (let y = warningCard.y; y < warningCard.y + warningCard.height; y++) {
+    for (let x = warningCard.x; x < warningCard.x + warningCard.width; x++) {
+      if (
+        longPainting.cells[y]?.[x] !== plainPainting.cells[y]?.[x] ||
+        longPainting.roles[y]?.[x] !== plainPainting.roles[y]?.[x]
+      ) {
+        cardCovered.push(`${x},${y}`);
+      }
+    }
+  }
+}
+check(
+  `a source warning never draws over the legend card (${cardCovered.slice(0, 3).join("; ") || "none"})`,
+  warningCard !== undefined && cardCovered.length === 0,
+);
+check(
+  `a long source warning is clipped away from the legend card (got "${warningRow.trim()}")`,
+  warningCard !== undefined &&
+    warningRow.slice(0, warningCard.x).includes("a source warning") &&
+    warningRow.slice(0, warningCard.x).includes("…"),
 );
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);

@@ -6,7 +6,7 @@
  * - the hits name the cells the map draws, and the pointer's ticket stays put.
  */
 
-import { frontierOf, layoutGraph, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
+import { frontierOf, layoutGraph, shortId, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
 import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
 import { scalePan } from "../src/pan.ts";
 import { paintMap, type Painting, type ViewOptions } from "../src/render.ts";
@@ -73,25 +73,44 @@ check(
   glyphFrames.every((entry) => mapGlyphs(entry.frame, entry.hits) === tickets.length),
 );
 check(
-  "the glyph levels draw no boxes",
-  glyphFrames.every((entry) => !/[┌╔]/.test(entry.frame)),
+  "the glyph levels draw marks, not boxes",
+  glyphFrames.every((entry) =>
+    entry.hits.every((hit) => /[●○◐✓✗]/.test(at(entry.frame, hit.x, hit.y))),
+  ),
+);
+const blankGlyphRows: string[] = [];
+for (const { frame, hits } of glyphFrames) {
+  const rows = frame.split("\n");
+  for (const hit of hits) {
+    for (let y = hit.y; y < hit.y + hit.h; y++) {
+      const cells = rows[y]?.slice(hit.x, hit.x + hit.w) ?? "";
+      if (!cells.includes(shortId(hit.id)) || !/[●○◐✓✗◆] /.test(cells)) blankGlyphRows.push(`${hit.id}@${hit.x},${y}`);
+    }
+  }
+}
+check(
+  `every glyph port row shows the ticket label (${blankGlyphRows.slice(0, 3).join(", ") || "none"})`,
+  blankGlyphRows.length === 0,
 );
 check(
   "the glyph levels draw their arrows",
   glyphFrames.every((entry) => /▸/.test(mapRows(entry.frame).join(""))),
 );
 
-// At the glyph levels a wire touches the mark it leads to: the arrowhead sits in the cell
-// right before it, never one cell short, so a line cannot end in empty space.
+// At the glyph levels a wire touches the ticket it leads to: the arrowhead sits in the
+// port cell just before the ticket's glyph block, never one cell short or in empty space.
 const loose: string[] = [];
-for (const { frame } of glyphFrames) {
+for (const { frame, hits } of glyphFrames) {
   mapRows(frame).forEach((row, index) => {
+    const y = index + 2;
     for (let x = 0; x < row.length; x++) {
-      if (row[x] === "▸" && !/[●○◐✓✗]/.test(row[x + 1] ?? "")) loose.push(`${index}:${x}`);
+      if (row[x] !== "▸") continue;
+      const touches = hits.some((hit) => x + 1 === hit.x && y >= hit.y && y < hit.y + hit.h);
+      if (!touches) loose.push(`${y}:${x}`);
     }
   });
 }
-check(`every glyph arrow touches its marker (${loose.slice(0, 3).join(", ") || "none"})`, loose.length === 0);
+check(`every glyph arrow touches its ticket (${loose.slice(0, 3).join(", ") || "none"})`, loose.length === 0);
 check(
   `each glyph step tightens (${glyphFrames.map((entry) => widest(entry.hits)).join(" > ")})`,
   widest(glyphFrames[0]!.hits) < widest(glyphFrames[1]!.hits),
