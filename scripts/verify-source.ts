@@ -15,7 +15,6 @@ const selected = [...frontier][0] ?? graph.tickets[0]?.id ?? "";
 console.log(`gh:        ${gh}`);
 console.log(`map:       ${graph.id} ${graph.title}`);
 console.log(`tickets:   ${graph.tickets.length}  frontier: ${[...frontier].join(", ") || "(none)"}`);
-console.log(`decisions: ${graph.decisions.length}  fog: ${graph.fog.length}  out of scope: ${graph.outOfScope.length}`);
 console.log(`warnings:  ${graph.warnings.join("; ") || "(none)"}`);
 
 const options = { width: 113, height: 32, title: graph.title, selected };

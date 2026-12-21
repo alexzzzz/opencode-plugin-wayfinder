@@ -1,7 +1,7 @@
 /**
  * The GitHub source turns one decoded GraphQL payload into the map graph, with no `gh`
  * process, network or repository behind it. These fixtures pin what the parser does with
- * labels, closures, outcomes and missing map sections, and follow the source warnings
+ * labels, closures, outcomes, the map root and warnings, and follow the source warnings
  * through the painting entry point onto the frame's warning row.
  */
 
@@ -51,39 +51,20 @@ const node = (number: number, options: NodeOptions = {}): GithubIssueNode => ({
   },
 });
 
-const SECTIONS = [
-  "## Destination",
-  "A map that tells the truth.",
-  "",
-  "## Notes",
-  "Read the map before starting a ticket.",
-  "",
-  "## Decisions so far",
-  "- Keep one GitHub request",
-  "- Show every source warning",
-  "",
-  "## Not yet specified",
-  "- How many warnings fit",
-  "",
-  "## Out of scope",
-  "- Paginating GitHub",
-].join("\n");
-
-const issue = (nodes: GithubIssueNode[], body: string, subIssuesTotal?: number): GithubMapIssue => ({
+const issue = (nodes: GithubIssueNode[], subIssuesTotal?: number): GithubMapIssue => ({
   number: MAP,
   title: "Audit fixes",
   state: "OPEN",
   stateReason: null,
   url: `https://github.com/${REMOTE}/issues/${MAP}`,
-  body,
   subIssues: {
     ...(subIssuesTotal !== undefined ? { totalCount: subIssuesTotal } : {}),
     nodes,
   },
 });
 
-const payload = (nodes: GithubIssueNode[] = [], body = SECTIONS, subIssuesTotal?: number): GithubPayload => ({
-  data: { repository: { issue: issue(nodes, body, subIssuesTotal) } },
+const payload = (nodes: GithubIssueNode[] = [], subIssuesTotal?: number): GithubPayload => ({
+  data: { repository: { issue: issue(nodes, subIssuesTotal) } },
 });
 
 const parse = (input: GithubPayload = payload()) => parseGithubMap(input, MAP, REMOTE);
@@ -192,24 +173,49 @@ check(
   outcomeOf(204)?.status === "open" && outcomeOf(204)?.outcome === undefined,
 );
 
-// The parsed map sections remain part of the model contract, and sections absent from
-// the body read as empty rather than carrying stale or guessed text.
-const sections = parse(payload([], SECTIONS));
+// The map root is the graph's root and the only map ticket: its title, url, status,
+// outcome, empty blockers and warnings map along with the graph-level fields. With no
+// sub-issues the graph holds only that open map card.
+const empty = parse(payload());
+const root = empty.tickets[0];
 check(
-  "the destination and notes come from their map sections",
-  sections.destination === "A map that tells the truth." &&
-    sections.notes === "Read the map before starting a ticket.",
+  `empty sub-issues produce an open map-only graph (got ${empty.tickets.map((ticket) => `${ticket.id}/${ticket.type}/${ticket.status}`).join(", ") || "none"})`,
+  empty.tickets.length === 1 &&
+    root?.id === `gh:${MAP}` &&
+    root?.type === "map" &&
+    root?.status === "open" &&
+    root?.outcome === undefined &&
+    root?.title === "Audit fixes" &&
+    root?.url === `https://github.com/${REMOTE}/issues/${MAP}` &&
+    root?.blockedBy.length === 0 &&
+    root?.warnings?.length === 0,
 );
 check(
-  `decisions, fog and out-of-scope bullets come from their map sections (got ${JSON.stringify([sections.decisions, sections.fog, sections.outOfScope])})`,
-  JSON.stringify(sections.decisions) === JSON.stringify(["Keep one GitHub request", "Show every source warning"]) &&
-    JSON.stringify(sections.fog) === JSON.stringify(["How many warnings fit"]) &&
-    JSON.stringify(sections.outOfScope) === JSON.stringify(["Paginating GitHub"]),
+  `the map root carries its id, title, url and warnings on the graph (got ${empty.tickets.length} ticket, ${empty.id}, ${empty.title}, ${empty.url})`,
+  empty.tickets.length === 1 &&
+    empty.id === `gh:${MAP}` &&
+    empty.title === "Audit fixes" &&
+    empty.url === `https://github.com/${REMOTE}/issues/${MAP}` &&
+    empty.warnings.length === 0,
 );
-const bare = parse(payload([], "The body has no map sections at all."));
+const closedMap = parse({
+  data: {
+    repository: {
+      issue: {
+        ...issue([]),
+        state: "CLOSED",
+        stateReason: "NOT_PLANNED",
+      },
+    },
+  },
+});
+const closedRoot = closedMap.tickets[0];
 check(
-  "missing map sections read as empty",
-  bare.destination === "" && bare.notes === "" && bare.decisions.length === 0 && bare.fog.length === 0 && bare.outOfScope.length === 0,
+  `a closed map root keeps its closed status and outcome (got ${closedRoot?.status}/${closedRoot?.outcome})`,
+  closedMap.tickets.length === 1 &&
+    closedRoot?.type === "map" &&
+    closedRoot?.status === "closed" &&
+    closedRoot?.outcome === "dropped",
 );
 
 // An untyped sub-issue is excluded and named in a warning; the warning also rides on
@@ -325,7 +331,6 @@ const healthyTotals = parse(
       }),
       node(602, { labels: ["wayfinder:research"], labelsTotal: 1, assigneesTotal: 0, blockedByTotal: 0 }),
     ],
-    SECTIONS,
     2,
   ),
 );
@@ -354,7 +359,7 @@ const truncationCase = (
 
 // Fewer returned nodes than totalCount for each collection warns on the map card and reaches
 // the frame's warning row through the painting entry point.
-const truncatedSubIssues = parse(payload([node(611, { labels: ["wayfinder:task"] })], SECTIONS, 5));
+const truncatedSubIssues = parse(payload([node(611, { labels: ["wayfinder:task"] })], 5));
 truncationCase(
   truncatedSubIssues,
   "sub-issues",
@@ -381,7 +386,7 @@ truncationCase(truncatedAssignees, "assignees", "the ticket and collection", "#6
 
 // An untyped sub-issue and a truncated collection both keep their warnings in the graph,
 // while the frame's warning row still shows a source warning.
-const untypedAndTruncated = parse(payload([node(651), node(652, { labels: ["wayfinder:task"] })], SECTIONS, 3));
+const untypedAndTruncated = parse(payload([node(651), node(652, { labels: ["wayfinder:task"] })], 3));
 const bothWarnings = untypedAndTruncated.warnings;
 const truncatedWarning = bothWarnings.find((warning) => warning.includes("sub-issues"));
 const untypedWarning = bothWarnings.find((warning) => warning.includes("#651") && warning.includes("wayfinder:<type>"));
