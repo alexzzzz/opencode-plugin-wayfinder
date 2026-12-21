@@ -84,6 +84,8 @@ interface Arrow {
   x: number;
   y: number;
   role: Role;
+  /** Mark-level arrows sit in the target's port cell and may end a vertical stroke too. */
+  kind: PortKind;
 }
 
 /** A reference written on a wire: the id at the exit, or the id at the entry of a jump. */
@@ -128,7 +130,7 @@ function drawEdge(
   // it leads to instead of stopping one cell short. Its cell is claimed last, because a
   // wire drawn later would otherwise paint a plain `─` over it.
   const arrowX = port.x + dx - (kind === "box" ? 1 : 0);
-  arrows.push({ x: arrowX, y: port.y + dy, role });
+  arrows.push({ x: arrowX, y: port.y + dy, role, kind });
 }
 
 export interface ViewOptions {
@@ -522,7 +524,13 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
     frame.runs(ref.x, ref.y, [[ref.text, ref.role]], displayWidth(ref.text));
   }
   for (const arrow of arrows) {
-    if (frame.cells[arrow.y]?.[arrow.x] === "─") frame.put(arrow.x, arrow.y, "▸", arrow.role);
+    const cell = frame.cells[arrow.y]?.[arrow.x];
+    // A mark-level wire ends in the target's port cell whether it arrived from the left or
+    // descended into it. Only a plain stroke turns into the arrowhead: a junction glyph
+    // belongs to a crossing wire and box arrows keep their place beside the border.
+    if (cell === "─" || (arrow.kind === "glyph" && cell === "│")) {
+      frame.put(arrow.x, arrow.y, "▸", arrow.role);
+    }
   }
 
   for (const node of map.layout.nodes) {
