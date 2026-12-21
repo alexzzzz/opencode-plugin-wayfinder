@@ -33,10 +33,6 @@ import { DEFAULT_ZOOM, formatZoom, isDefaultZoom, spaced } from "./zoom.ts";
 import { pinAt, type Target } from "./cursor.ts";
 import { displayWidth } from "./width.ts";
 
-export { clip, clusterWidth, displayWidth, Frame, graphemes, ROLES, wrap } from "./grid.ts";
-export type { Role, Segment } from "./grid.ts";
-export type { LegendEntry, Rect } from "./legend.ts";
-
 /**
  * The mark a ticket wears. An open ticket says where it stands in the flow, a closed
  * one says how it ended: a tick for work that landed, a cross for work that was

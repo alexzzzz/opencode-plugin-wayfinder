@@ -9,7 +9,8 @@
 import { frontierOf, layoutGraph, GLYPH_LAYOUT, type Ticket } from "../src/layout.ts";
 import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
 import { scalePan } from "../src/pan.ts";
-import { displayWidth, paintMap, type Painting, type ViewOptions } from "../src/render.ts";
+import { paintMap, type Painting, type ViewOptions } from "../src/render.ts";
+import { displayWidth } from "../src/width.ts";
 import { mapFrame } from "./frame.ts";
 import { compensation, zoomAt } from "../src/view.ts";
 import { ZOOM_STEPS, clampZoom, formatZoom, isDefaultZoom, spaced, stepZoom } from "../src/zoom.ts";

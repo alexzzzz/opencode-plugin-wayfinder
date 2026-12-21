@@ -8,7 +8,8 @@
  * wider than its panel, and the body still carries every title cluster whole.
  */
 
-import { clip, paintMap, wrap } from "../src/render.ts";
+import { clip, wrap } from "../src/grid.ts";
+import { paintMap } from "../src/render.ts";
 import { paintCells } from "../src/paint.ts";
 import { clusterWidth, displayWidth, graphemes } from "../src/width.ts";
 import type { Ticket } from "../src/layout.ts";
@@ -122,8 +123,7 @@ const overlaps = (
   rect: { x: number; y: number; width: number; height: number },
 ) => box.x < rect.x + rect.width && box.x + box.w > rect.x && box.y < rect.y + rect.height && box.y + box.h > rect.y;
 const strip = (value: string) => value.replace(/\s+/gu, "");
-const BORDER_LEFT = /[│║├╟┤╢]/;
-const BORDER_RIGHT = /[│║├╟┤╢]/;
+const BORDER = /[│║├╟┤╢]/;
 
 for (const view of views) {
   const label = `${view.width}x${view.height}@${view.zoom}`;
@@ -200,8 +200,8 @@ for (const view of views) {
     for (let y = hit.y + 1; y < hit.y + hit.h - 1; y++) {
       const left = cellAt(hit.x, y);
       const right = cellAt(hit.x + hit.w - 1, y);
-      if (!BORDER_LEFT.test(left)) cornerProblems.push(`${label} ${hit.id} left border "${left}" at ${hit.x},${y}`);
-      if (!BORDER_RIGHT.test(right)) cornerProblems.push(`${label} ${hit.id} right border "${right}" at ${hit.x + hit.w - 1},${y}`);
+      if (!BORDER.test(left)) cornerProblems.push(`${label} ${hit.id} left border "${left}" at ${hit.x},${y}`);
+      if (!BORDER.test(right)) cornerProblems.push(`${label} ${hit.id} right border "${right}" at ${hit.x + hit.w - 1},${y}`);
     }
 
     const lines: string[] = [];
@@ -240,7 +240,7 @@ check(
 const cjkRight = generous.cells[cjkHit.y + 1]?.[cjkHit.x + cjkHit.w - 1] ?? "";
 check(
   `the all-CJK box's right border is aligned at its rectangle column (got "${cjkRight}")`,
-  BORDER_RIGHT.test(cjkRight),
+  BORDER.test(cjkRight),
 );
 check(
   `the generous panel reads every ticket's box (${checkedBoxes} boxes across all views)`,
