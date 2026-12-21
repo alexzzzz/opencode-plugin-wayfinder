@@ -59,8 +59,8 @@ of their own, placed top to bottom in the order of the boxes they lead to, so tw
 never cross and a box with three blockers reads as three arrows instead of one line that splits. The
 port is the border cell itself, so a connector that lands turns the frame into `├` or `┤` (and `╟` or
 `╢` on the selected box); a glyph's port sits in the free cell beside its label, and the label grows
-rows to give every edge its own port cell on each side, so the arrowhead still lands in a port cell
-beside the ticket's block, touching it.
+rows to give every edge its own port cell on each side, repeating its mark and id on every port row
+so the arrowhead lands beside the ticket's label, touching it.
 
 The router holds one rule at both zoom levels: two wires never use one cell in the same direction.
 A wire leaves on its source port's row, runs down its own lane in the gap, and enters on its target
@@ -68,12 +68,13 @@ port's row; when a lone wire's entry row is another wire's exit row, the two run
 single line, which is how a map came to draw nine dependencies as one wire. So the lanes of a gap are
 ordered by a rule first and by target row second: a wire whose exit stands on another wire's entry
 row takes a lane left of it, and a pair of rows that point at each other bends one wire instead. A
-wire that skips a
-column picks its corridor row from the rows no port run of another wire uses, and a map that runs out
-of rows grows one; the router never falls back to sharing a cell. Wires still cross, and a crossing
-is honest: two wires meet in one cell and read as a crossing, while two wires along one row read as
-one wire. Cells hold a bitmask of the lines passing through them and render as the matching glyph
-(`┼`, `├`, `─`, …), so crossings and junctions appear without special cases.
+wire that skips a column picks its corridor row from the rows no port run of another wire uses, and
+a map that runs out of rows grows one. When a gap still cannot hold a wire after widening, the layout
+throws instead of laying the wire over another cell, so it never falls back to sharing a cell
+silently. Wires still cross, and a crossing is honest: two wires meet in one cell and read as a
+crossing, while two wires along one row read as one wire. Cells hold a bitmask of the lines passing
+through them and render as the matching glyph (`┼`, `├`, `─`, …), so crossings and junctions appear
+without special cases.
 
 A box grows a row for every edge that meets it, up to the height its name needs; that height is what
 lets the ports stay apart. In the box level every dependency names its target at its exit: the box
