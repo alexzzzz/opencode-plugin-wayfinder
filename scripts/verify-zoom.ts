@@ -1,7 +1,8 @@
 /**
  * Checks the wheel zoom without a TUI:
  * - one notch moves along the fixed steps and stops at the ends;
- * - the single map keeps every ticket at every zoom and gains detail with it;
+ * - the single map keeps every ticket at every zoom and moves from marks to boxes as it
+ *   zooms in;
  * - the hits name the cells the map draws, and the pointer's ticket stays put.
  */
 
@@ -10,7 +11,7 @@ import { panToPin, pinAt, pinnedCell } from "../src/cursor.ts";
 import { scalePan } from "../src/pan.ts";
 import { paintMap, type Painting, type ViewOptions } from "../src/render.ts";
 import { mapFrame } from "./frame.ts";
-import { compensation, zoomAt } from "../src/tui.tsx";
+import { compensation, zoomAt } from "../src/view.ts";
 import { ZOOM_STEPS, clampZoom, formatZoom, isDefaultZoom, spaced, stepZoom } from "../src/zoom.ts";
 
 const tickets: Ticket[] = [
@@ -108,19 +109,20 @@ const bodyOf = (frame: string, box: { x: number; y: number; w: number; h: number
     .replace(/\s+/g, " ")
     .trim();
 
-// The overview is the box map too: it draws frames at 1x, and no name is ever cut —
-// a long one takes more rows instead.
-const overview = painted({ ...options, zoom: 1 });
-check("the overview draws boxes, not glyphs", /[┌╔]/.test(overview.frame));
+// Below 1x the mark level draws one glyph per ticket; from 1x the box level draws boxes.
+// At 1x a box map writes every name whole and no name is ever cut — a long one takes more
+// rows instead.
+const boxedAtOne = painted({ ...options, zoom: 1 });
+check("the box level at 1x draws boxes, not glyphs", /[┌╔]/.test(boxedAtOne.frame));
 check(
-  `the overview writes every name whole (got "${overview.hits.map((hit) => bodyOf(overview.frame, hit)).join(" | ")}")`,
-  overview.hits.every((hit) => bodyOf(overview.frame, hit) === titleOf(hit.id)),
+  `the box level at 1x writes every name whole (got "${boxedAtOne.hits.map((hit) => bodyOf(boxedAtOne.frame, hit)).join(" | ")}")`,
+  boxedAtOne.hits.every((hit) => bodyOf(boxedAtOne.frame, hit) === titleOf(hit.id)),
 );
-check("no box cuts a name", !overview.hits.some((hit) => bodyOf(overview.frame, hit).includes("…")));
-const detailHits = boxed[1]!.hits;
+check("no box cuts a name", !boxedAtOne.hits.some((hit) => bodyOf(boxedAtOne.frame, hit).includes("…")));
+const boxedAtTwo = boxed[1]!.hits;
 check(
-  `the overview is narrower than the close view (${Math.max(...overview.hits.map((hit) => hit.x + hit.w))} < ${Math.max(...detailHits.map((hit) => hit.x + hit.w))})`,
-  Math.max(...overview.hits.map((hit) => hit.x + hit.w)) < Math.max(...detailHits.map((hit) => hit.x + hit.w)),
+  `the box level at 1x is narrower than at 2x (${Math.max(...boxedAtOne.hits.map((hit) => hit.x + hit.w))} < ${Math.max(...boxedAtTwo.map((hit) => hit.x + hit.w))})`,
+  Math.max(...boxedAtOne.hits.map((hit) => hit.x + hit.w)) < Math.max(...boxedAtTwo.map((hit) => hit.x + hit.w)),
 );
 check(
   "the box levels show titles inside frames",
@@ -158,7 +160,7 @@ check(`no panel size cuts a name (${cut.slice(0, 2).join(", ") || "none"})`, cut
 
 // One width for every box of a map, chosen so an average name takes two lines; a name
 // past that does not widen the boxes, it makes its own box taller.
-const widths = new Set(detailHits.map((hit) => hit.w));
+const widths = new Set(boxedAtTwo.map((hit) => hit.w));
 const boxWidth = [...widths][0]!;
 check(`every box of a map has one width (got ${[...widths].join(", ")})`, widths.size === 1);
 check("every step renders without throwing", [...glyphFrames, ...boxed].every((entry) => entry.frame.length > 0));
@@ -215,8 +217,8 @@ check(`a map larger than the panel marks the cut sides (got ${smallHeader.match(
 const roomy = painted({ width: 400, height: 60, title: "cut check", selected, zoom: 2 });
 check("a map that fits marks nothing", !/[▲▼◄►]/.test(roomy.frame.split("\n")[0] ?? ""));
 
-// The type sits on the top border, the name wraps in the body and the id on the
-// bottom border, so nothing a box says is cut at its frame.
+// The state mark, id and type sit on the top border, the name wraps in the body and the
+// bottom border carries no text, so nothing a box says is cut at its frame.
 const longName = "A name long enough that one line cannot hold it";
 const single: Ticket[] = [{ id: "t1", title: longName, type: "task", status: "open", blockedBy: [] }];
 const wrapOptions = { width: 60, height: 20, title: "wrap check", selected: "t1", zoom: 2 };

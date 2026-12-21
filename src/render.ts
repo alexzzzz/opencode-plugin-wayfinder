@@ -1,12 +1,13 @@
 /**
  * ASCII/box-drawing renderer over a plain cell grid.
  *
- * Two views, both fitted to a panel the host sizes (roughly 60-100 columns by
- * 20-35 rows):
+ * One map, fitted to a panel the host sizes (roughly 60-100 columns by
+ * 20-35 rows). The zoom picks how much of each ticket shows:
  *
- * - overview: the whole graph, one glyph per ticket, edges merged into the grid;
- * - detail: the selected ticket's own neighbourhood as boxes, which is what a
- *   narrow panel can actually show at readable size.
+ * - below 1x, the mark level: one mark and the ticket's number per ticket,
+ *   edges merged into the grid, every ticket kept on screen;
+ * - at 1x and closer, the box level: each ticket is a box with its type on the
+ *   top border and its name wrapped in the body, edges routed between boxes.
  *
  * Nothing here touches @opentui: it produces lines of text, so the layout can be
  * checked in a terminal before it is wired into the TUI.
