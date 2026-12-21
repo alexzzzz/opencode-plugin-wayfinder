@@ -663,8 +663,10 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
       reserved.push({ key: route.key, y: route.out.y, from: Math.min(route.out.x, exitLane), to: Math.max(route.out.x, exitLane) });
       reserved.push({ key: route.key, y: route.port.y, from: Math.min(entryLane, route.port.x), to: Math.max(entryLane, route.port.x) });
     }
-    // A wire that finds no free row anywhere goes under the map, and the map grows a row to
-    // hold it rather than share a cell.
+    // A wire that cannot bend through the existing rows goes under the map, and the map
+    // grows a row to hold it rather than share a cell or widen a gap forever. Both a jump
+    // and a short wire whose bend runs out of rows use the same bounded budget below the
+    // current bottom.
     let grownTo = height;
     const rowsNear = (near: number, column?: number): number[] => {
       const spans = column === undefined ? [] : (columnSpans.get(column) ?? []);
@@ -713,47 +715,62 @@ export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
     ];
     const bend = (route: Route, gap: number, lane: number): Point[] | undefined => {
       const columns = columnsFor(gap);
-      const rows = rowsNear((route.out.y + route.port.y) / 2);
-      for (const column of columns) {
-        const shifted = [route.out, { x: column, y: route.out.y }, { x: column, y: route.port.y }, route.port];
-        if (free(shifted, route)) return shifted;
-        for (const row of rows) {
-          const points = rowDetour(route, lane, column, row);
-          if (free(points, route)) return points;
+      const tryRows = (candidates: number[], grown: boolean, includeShifted: boolean): Point[] | undefined => {
+        const accept = (points: Point[], row: number): boolean => {
+          if (!free(points, route)) return false;
+          if (grown) grownTo = Math.max(grownTo, row + 1);
+          return true;
+        };
+        for (const column of columns) {
+          if (includeShifted) {
+            const shifted = [route.out, { x: column, y: route.out.y }, { x: column, y: route.port.y }, route.port];
+            if (free(shifted, route)) return shifted;
+          }
+          for (const row of candidates) {
+            const points = rowDetour(route, lane, column, row);
+            if (accept(points, row)) return points;
+          }
         }
-      }
-      for (const entry of columns) {
-        for (const row of rows) {
-          const points = laneDetour(route, lane, entry, row);
-          if (free(points, route)) return points;
-        }
-      }
-      for (const exit of columns) {
         for (const entry of columns) {
-          if (entry === exit) continue;
-          for (const row of rows) {
-            const points = around(route, exit, entry, row);
-            if (free(points, route)) return points;
+          for (const row of candidates) {
+            const points = laneDetour(route, lane, entry, row);
+            if (accept(points, row)) return points;
           }
         }
-      }
-      // A glyph's port sits in the gap itself, so a wire blocked on its port row can leave
-      // vertically first and turn out onto a free row, then come into its target's row.
-      if (!bordered) {
-        for (const row of rows) {
-          for (const entry of [...columns, lane]) {
-            const points = [
-              route.out,
-              { x: route.out.x, y: row },
-              { x: entry, y: row },
-              { x: entry, y: route.port.y },
-              route.port,
-            ];
-            if (free(points, route)) return points;
+        for (const exit of columns) {
+          for (const entry of columns) {
+            if (entry === exit) continue;
+            for (const row of candidates) {
+              const points = around(route, exit, entry, row);
+              if (accept(points, row)) return points;
+            }
           }
         }
-      }
-      return undefined;
+        // A glyph's port sits in the gap itself, so a wire blocked on its port row can leave
+        // vertically first and turn out onto a free row, then come into its target's row.
+        if (!bordered) {
+          for (const row of candidates) {
+            for (const entry of [...columns, lane]) {
+              const points = [
+                route.out,
+                { x: route.out.x, y: row },
+                { x: entry, y: row },
+                { x: entry, y: route.port.y },
+                route.port,
+              ];
+              if (accept(points, row)) return points;
+            }
+          }
+        }
+        return undefined;
+      };
+      // Existing rows and columns first; only when none is free, try free rows below the
+      // current map bottom within the router's bounded growth budget, raising the map's
+      // grown height when one is accepted.
+      const existing = tryRows(rowsNear((route.out.y + route.port.y) / 2), false, true);
+      if (existing !== undefined) return existing;
+      const grownRows = Array.from({ length: MAX_GROWN_ROWS }, (_, offset) => grownTo + offset);
+      return tryRows(grownRows, true, false);
     };
 
     // Short wires first: they are the ones that read best straight, and a wire that skips
