@@ -423,7 +423,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
   const color = palette(theme);
   const cells = Array.from({ length: height }, (_, row) =>
     Array.from({ length: width }, (_, column) => ({
-      ch: painting.rows[row]?.[column] ?? " ",
+      ch: painting.cells[row]?.[column] ?? " ",
       fg: color[painting.roles[row]?.[column] ?? "chrome"],
       bg: theme.background.base,
     })),
@@ -503,6 +503,9 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
         for (let row = 0; row < cells.length; row++) {
           for (let column = 0; column < cells[row]!.length; column++) {
             const cell = cells[row]![column]!;
+            // An empty cell is the continuation reserved by the wide glyph just before
+            // it; the host buffer owns that cell once the wide glyph is written.
+            if (cell.ch === "") continue;
             buffer.setCell(this.screenX + column, this.screenY + row, cell.ch, cell.fg, cell.bg);
           }
         }
