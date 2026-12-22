@@ -7,9 +7,10 @@
  */
 
 import plugin from "@opencode/plugin";
-import { FIT_MARGIN, clampCamera, fitCamera, initialCamera, panCamera, viewToWorld, zoomAt, zoomBy } from "./core/camera.ts";
-import { defaultSelection, nextFrontier, stepTicket, ticketAt } from "./core/map-layout.ts";
+import { FIT_MARGIN, clampCamera, fitCamera, initialCamera, panCamera, revealCamera, zoomAt, zoomBy } from "./core/camera.ts";
+import { defaultSelection, nextFrontier, stepTicket } from "./core/map-layout.ts";
 import type { Direction } from "./core/nav.ts";
+import { hitTicket } from "./core/view.ts";
 import { renderPanel, ROOT_KEY, type PanelActions } from "./render.ts";
 import { createGithubSource } from "./source.ts";
 import {
@@ -199,13 +200,21 @@ export default plugin.defineWindow((ctx) => {
 
     const selectFromKeyboard = (id: string | undefined) => {
       if (!id) return;
-      select(id);
+      const current = live();
+      if (!current) return;
+      const node = current.layout.byId.get(id);
+      if (!node) return;
+      const camera = revealCamera(current.camera, node, current.layout.bounds, current.viewport);
+      update((state) => {
+        const selected = selectTicket(state, id);
+        return sameCamera(camera, state.camera!) ? selected : setCamera(selected, camera);
+      });
     };
 
     const hoverAt = (x: number, y: number) => {
       const current = live();
       if (!current) return;
-      const hit = ticketAt(current.layout, viewToWorld(current.camera, { x, y }));
+      const hit = hitTicket(current.layout, current.camera, { x, y });
       const id = hit?.id;
       if ((getState(directory).hovered ?? undefined) === id) return;
       update((state) => ({ ...state, hovered: id }));
@@ -217,7 +226,7 @@ export default plugin.defineWindow((ctx) => {
       Layout.Focus(ROOT_KEY);
       const x = event.x ?? 0;
       const y = event.y ?? 0;
-      const hit = ticketAt(current.layout, viewToWorld(current.camera, { x, y }));
+      const hit = hitTicket(current.layout, current.camera, { x, y });
       const left = event.button === undefined || event.button === "none" || event.button === "left";
       controller.press = {
         startX: x,
