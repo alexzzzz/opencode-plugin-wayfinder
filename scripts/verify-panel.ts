@@ -170,26 +170,21 @@ check(
   !recoveredRow.includes("gh: network down"),
 );
 
-// Reopening the panel starts on the frontier: the previous visit's selection is not a
-// decision about the new one, even while that ticket still exists in the refreshed graph.
+// Opening the panel starts on the frontier, regardless of the previous visit's choice.
 const selectionTickets: Ticket[] = [
   { id: "t1", title: "Map", type: "map", status: "open", blockedBy: [] },
   { id: "t2", title: "Ready", type: "task", status: "open", blockedBy: [] },
   { id: "t3", title: "Blocked", type: "task", status: "open", blockedBy: ["t2"] },
 ];
-const reopened = openPanelSelection("t3", selectionTickets);
+const opened = openPanelSelection(selectionTickets);
 check(
-  `reopening seeds the first frontier ticket while the old choice still exists (got ${reopened ?? "none"})`,
-  reopened === "t2" && selectionTickets.some((entry) => entry.id === "t3"),
+  `opening seeds the first frontier ticket while other tickets exist (got ${opened ?? "none"})`,
+  opened === "t2" && selectionTickets.some((entry) => entry.id === "t3"),
 );
-check(
-  "a first open with no previous selection also starts on the frontier",
-  openPanelSelection(undefined, selectionTickets) === "t2",
-);
-check("an empty map opens with no selection", openPanelSelection("t3", []) === undefined);
+check("an empty map opens with no selection", openPanelSelection([]) === undefined);
 check(
   "an open map with no frontier falls back to its first ticket",
-  openPanelSelection(undefined, [{ id: "t1", title: "Map", type: "map", status: "open", blockedBy: [] }]) === "t1",
+  openPanelSelection([{ id: "t1", title: "Map", type: "map", status: "open", blockedBy: [] }]) === "t1",
 );
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);

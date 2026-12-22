@@ -163,10 +163,3 @@ export function initialCamera(bounds: MapBounds, selected: Rect | undefined, vie
   if (fit.zoom >= 0.72 || !selected) return fit;
   return clampCamera(centerOn(selected, viewport, 1), bounds, viewport);
 }
-
-/** World rectangle currently visible in view space, with an optional margin. */
-export function visibleWorld(camera: Camera, viewport: Viewport, margin = 0): { minX: number; minY: number; maxX: number; maxY: number } {
-  const topLeft = viewToWorld(camera, { x: -margin, y: -margin });
-  const bottomRight = viewToWorld(camera, { x: viewport.width + margin, y: viewport.height + margin });
-  return { minX: topLeft.x, minY: topLeft.y, maxX: bottomRight.x, maxY: bottomRight.y };
-}

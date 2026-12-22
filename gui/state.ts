@@ -7,6 +7,7 @@
 import type { Camera, Viewport } from "./core/camera.ts";
 import { collectWarnings, defaultSelection, layoutMap, type MapLayout } from "./core/map-layout.ts";
 import type { MapGraph } from "./core/model.ts";
+import { REFRESH_MS } from "./core/refresh.ts";
 
 export interface MapState {
   directory: string;
@@ -34,7 +35,6 @@ export const HEADER_H = 54;
 export const BANNER_H = 30;
 export const DETAIL_H = 46;
 export const LEGEND_H = 32;
-export const REFRESH_MS = 30_000;
 
 export function createState(directory: string): MapState {
   return {

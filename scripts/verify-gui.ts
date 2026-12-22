@@ -38,11 +38,12 @@ import {
   type Viewport,
 } from "../gui/core/camera.ts";
 import { MARK_ZOOM, boxRect, hitTicket, markRect } from "../gui/core/view.ts";
+import { REFRESH_MS } from "../gui/core/refresh.ts";
+import { createPanelStore, directoryKey } from "../gui/lifecycle.ts";
 import {
   BANNER_H,
   HEADER_H,
   LEGEND_H,
-  REFRESH_MS,
   applyError,
   applyGraph,
   beginLoad,
@@ -584,6 +585,153 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
   check("a narrow panel switches to compact chrome", panelSizes(400, 700, loaded).compact && !sizeClean.compact);
   state = setCamera(loaded, { x: 1, y: 2, zoom: 1.5 });
   check("setCamera marks the view placed", state.camera?.zoom === 1.5 && state.placed);
+}
+
+// Panel lifecycle: close releases per-directory state and controller, late results
+// are discarded, reopen loads fresh state, and refreshes never overlap per directory.
+{
+  type FakeController = { directory: string };
+  const calls: Array<{ resolve: (graph: MapGraph) => void; reject: (error: Error) => void }> = [];
+  let loads = 0;
+  const store = createPanelStore<FakeController>({
+    load: () => {
+      loads++;
+      return new Promise<MapGraph>((resolve, reject) => {
+        calls.push({ resolve, reject });
+      });
+    },
+    createController: (directory) => ({ directory }),
+  });
+
+  check(
+    "directoryKey normalizes trailing separators",
+    directoryKey("G:/repo///") === "G:/repo" && directoryKey("G:\\repo\\") === "G:\\repo" && directoryKey("/") === "/",
+  );
+
+  store.open("G:/repo/", "session-1");
+  const firstState = store.ensureState("G:/repo");
+  const firstController = store.controller("G:/repo");
+  check(
+    "opening a directory creates state and controller under its normalized key",
+    store.isOpen("G:/repo") &&
+      store.openDirectories().length === 1 &&
+      store.peekState("G:/repo") === firstState &&
+      store.peekController("G:/repo") === firstController,
+  );
+
+  const firstLoad = store.refresh("G:/repo");
+  check("the first refresh starts one load and marks the state loading", loads === 1 && store.peekState("G:/repo")?.loading === true);
+  const duplicate = store.refresh("G:/repo");
+  check("a refresh while one is in flight is shared, not overlapped", loads === 1 && duplicate === firstLoad);
+
+  store.close("G:/repo/", "session-1");
+  check(
+    "closing the panel releases its state and controller",
+    !store.isOpen("G:/repo") &&
+      store.openDirectories().length === 0 &&
+      store.peekState("G:/repo") === undefined &&
+      store.peekController("G:/repo") === undefined,
+  );
+
+  calls[0]!.resolve(sample);
+  await firstLoad;
+  check(
+    "a load finishing after close discards its result without recreating state",
+    store.peekState("G:/repo") === undefined && store.peekController("G:/repo") === undefined,
+  );
+
+  // A late failure after close must not recreate released state either.
+  store.open("G:/repo", "session-1");
+  const failingLoad = store.refresh("G:/repo");
+  store.close("G:/repo", "session-1");
+  calls[1]!.reject(new Error("late failure"));
+  await failingLoad;
+  check("a late failure after close does not recreate released state", store.peekState("G:/repo") === undefined);
+
+  // Reopening creates a fresh state/controller and loads again.
+  store.open("G:/repo", "session-1");
+  const reopenedState = store.ensureState("G:/repo");
+  const reopenedController = store.controller("G:/repo");
+  check(
+    "reopening creates fresh state and controller",
+    reopenedState !== firstState && reopenedController !== firstController && reopenedState.graph === undefined,
+  );
+  const reopenedLoad = store.refresh("G:/repo");
+  check("reopening starts a fresh load", loads === 3 && calls.length === 3);
+  calls[2]!.resolve({ ...sample, warnings: [] });
+  await reopenedLoad;
+  const loaded = store.peekState("G:/repo")!;
+  check(
+    "the reopened load fills fresh state and clears loading",
+    loaded.graph?.warnings.length === 0 && loaded.loading === false && loaded.error === undefined && loaded.selected !== undefined,
+  );
+
+  // Selection transitions through the live store: pick survives refresh, clear stays cleared, errors keep last map.
+  store.update("G:/repo", (state) => selectTicket(state, "gh:6"));
+  const pickedLoad = store.refresh("G:/repo");
+  calls[3]!.resolve(sample);
+  await pickedLoad;
+  check("a human selection survives a refresh through the store", store.peekState("G:/repo")?.selected === "gh:6");
+  store.update("G:/repo", (state) => clearSelection(state));
+  const clearedLoad = store.refresh("G:/repo");
+  calls[4]!.resolve(sample);
+  await clearedLoad;
+  check(
+    "a human-cleared selection stays cleared through a refresh",
+    store.peekState("G:/repo")?.selected === undefined && store.peekState("G:/repo")?.picked === true,
+  );
+  const failedRefresh = store.refresh("G:/repo");
+  calls[5]!.reject(new Error("gh offline"));
+  await failedRefresh;
+  const failedState = store.peekState("G:/repo")!;
+  check(
+    "a failed refresh keeps the last map and clears loading",
+    failedState.graph !== undefined && failedState.error === "gh offline" && failedState.loading === false,
+  );
+  const recovered = store.refresh("G:/repo");
+  calls[6]!.resolve(sample);
+  await recovered;
+  check(
+    "a later successful refresh clears the error",
+    store.peekState("G:/repo")?.error === undefined && store.peekState("G:/repo")?.graph !== undefined,
+  );
+
+  // Two open panels sharing a directory keep state alive until the last one closes.
+  store.open("G:/repo/", "session-2");
+  const shared = store.peekState("G:/repo");
+  store.close("G:/repo", "session-1");
+  check("closing one of two panels keeps shared state alive", store.isOpen("G:/repo") && store.peekState("G:/repo") === shared);
+  store.close("G:/repo/", "session-2");
+  check("closing the last panel releases shared state", !store.isOpen("G:/repo") && store.peekState("G:/repo") === undefined);
+
+  // Reopening while the previous lifecycle's load is still in flight waits and does not overlap.
+  store.open("G:/repo", "session-3");
+  const staleLoad = store.refresh("G:/repo");
+  check("a refresh starts for the open panel", loads === 8 && calls.length === 8);
+  store.close("G:/repo", "session-3");
+  store.open("G:/repo", "session-3");
+  const freshState = store.ensureState("G:/repo");
+  const queuedLoad = store.refresh("G:/repo");
+  check(
+    "reopening during a stale load waits and does not overlap",
+    loads === 8 && freshState.loading === false && freshState.graph === undefined,
+  );
+  calls[7]!.resolve(sample);
+  await staleLoad;
+  const waitingState = store.peekState("G:/repo");
+  check(
+    "the stale result is discarded and the queued load starts",
+    waitingState?.graph === undefined && waitingState?.loading === true && loads === 9 && calls.length === 9,
+  );
+  calls[8]!.resolve({ ...sample, title: "Fresh map" });
+  await queuedLoad;
+  const reloaded = store.peekState("G:/repo");
+  check(
+    "the queued load fills the reopened state",
+    reloaded !== undefined && reloaded.graph?.title === "Fresh map" && !reloaded.loading,
+  );
+  store.close("G:/repo", "session-3");
+  check("closing after the queued load releases the reopened state", store.peekState("G:/repo") === undefined);
 }
 
 // GitHub request arguments and parser shared with the TUI.

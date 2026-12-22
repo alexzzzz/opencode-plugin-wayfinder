@@ -13,6 +13,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
+import { REFRESH_MS } from "../gui/core/refresh.ts";
 import { frontierOf, type Ticket } from "./layout.ts";
 import { NO_PAN, beginGrab, dragTo, type Grab, type Pan } from "./pan.ts";
 import { DRAG_CELLS, pressAt, resolveClick, type Click, type Press } from "./click.ts";
@@ -38,7 +39,6 @@ import { Frame, type Role } from "./grid.ts";
 
 const NAME = "wayfinder";
 const ID = "wayfinder.tui";
-const REFRESH_MS = 30_000;
 
 interface PanelInput {
   readonly name: string;
@@ -129,9 +129,9 @@ async function refresh(): Promise<void> {
       const exists = chosen !== undefined && graph.tickets.some((ticket) => ticket.id === chosen);
       if (chosen !== undefined && !exists) {
         picked = false;
-        setSelected(openPanelSelection(chosen, graph.tickets));
+        setSelected(openPanelSelection(graph.tickets));
       } else if (!picked) {
-        setSelected(openPanelSelection(chosen, graph.tickets));
+        setSelected(openPanelSelection(graph.tickets));
       }
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause);
