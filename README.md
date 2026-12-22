@@ -93,14 +93,15 @@ bun install
 bun run build
 ```
 
-Then add the repository to `plugins` in `~/.config/opencode/cli.json`:
+Then add the repository to `plugins` in `~/.config/opencode/opencode.jsonc`:
 
 ```json
 "plugins": ["file:///G:/repos/opencode-plugins/opencode-wayfinder-plugin"]
 ```
 
-Restart the TUI, open a session, and run `/wayfinder`. The command needs a session route: from the
-start screen it says so instead of opening.
+The package exports a no-op server entry so the server lists it; `/plugins` can then check and update the
+whole package. Restart the TUI, open a session, and run `/wayfinder`. The command needs a session route:
+from the start screen it says so instead of opening.
 
 ### OpenCode Desktop
 

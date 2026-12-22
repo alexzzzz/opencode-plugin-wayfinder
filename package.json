@@ -5,6 +5,10 @@
   "license": "MIT",
   "type": "module",
   "exports": {
+    "./server": {
+      "types": "./dist/src/server.d.ts",
+      "import": "./dist/server.js"
+    },
     "./tui": {
       "types": "./dist/src/tui.d.ts",
       "import": "./dist/tui.js"

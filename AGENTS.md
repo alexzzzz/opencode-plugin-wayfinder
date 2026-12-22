@@ -9,6 +9,9 @@ design of the TUI pipeline — layering, ordering, wire routing, box widths, gap
 `src/` re-exports the shared model, layout and navigation from `gui/core/`. `notes/frames.txt`
 is the recorded TUI picture, written by `bun run frames`; `bun run frames:print` shows it.
 
+`src/server.ts` is a no-op server entry: it exists only so the server lists the package for `/plugins`
+updates; all TUI and Desktop behavior stays in the TUI and GUI entries.
+
 The desktop half lives in `gui/`: `plugin.toml` is the manifest (contract 1.22, `process`
 capability), `init.ts` owns the panel, commands, input and refresh timer, `render.ts` builds
 native cards over a canvas of wires, `core/map-layout.ts` and `core/camera.ts` hold the pure

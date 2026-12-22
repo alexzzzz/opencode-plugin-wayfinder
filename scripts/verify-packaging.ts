@@ -67,6 +67,17 @@ check(
   `the ./tui export types point at the emitted declaration (got ${String(tuiTypes)})`,
   typeof tuiTypes === "string" && tuiTypes.startsWith("./dist/") && tuiTypes.endsWith(".d.ts"),
 );
+const serverExport = pkg.exports?.["./server"];
+const serverImport = typeof serverExport === "object" && serverExport !== null ? (serverExport as Record<string, unknown>).import : undefined;
+const serverTypes = typeof serverExport === "object" && serverExport !== null ? (serverExport as Record<string, unknown>).types : undefined;
+check(
+  `the ./server export imports the bundled no-op server entry (got ${String(serverImport)})`,
+  serverImport === "./dist/server.js",
+);
+check(
+  `the ./server export types point at the emitted declaration (got ${String(serverTypes)})`,
+  typeof serverTypes === "string" && serverTypes.startsWith("./dist/") && serverTypes.endsWith(".d.ts"),
+);
 check(
   `the ./gui-experimental export points at the GUI manifest (got ${String(pkg.exports?.["./gui-experimental"])})`,
   pkg.exports?.["./gui-experimental"] === "./gui/plugin.toml",
