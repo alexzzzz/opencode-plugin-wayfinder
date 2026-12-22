@@ -4,7 +4,7 @@
  * and where the camera is.
  */
 
-import type { Camera, Viewport } from "./core/camera.ts";
+import { clampCamera, revealCamera, type Camera, type Viewport } from "./core/camera.ts";
 import { collectWarnings, defaultSelection, layoutMap, type MapLayout } from "./core/map-layout.ts";
 import type { MapGraph } from "./core/model.ts";
 import { REFRESH_MS } from "./core/refresh.ts";
@@ -87,6 +87,24 @@ export function applyGraph(state: MapState, graph: MapGraph): MapState {
     selected = undefined;
   }
   if (!picked) selected = defaultSelection(layout);
+  const selectionChanged = selected !== state.selected;
+  let hovered = state.hovered && layout.byId.has(state.hovered) ? state.hovered : undefined;
+  let camera = state.camera;
+  let placed = state.placed;
+  if (selectionChanged && camera && state.viewport && selected) {
+    const node = layout.byId.get(selected);
+    if (node) {
+      // A refresh can move the default selection or the columns under an old selection.
+      // Reveal the new selection without changing zoom; an already visible selection
+      // leaves the user's pan untouched.
+      const revealed = revealCamera(clampCamera(camera, layout.bounds, state.viewport), node, layout.bounds, state.viewport);
+      if (revealed.x !== camera.x || revealed.y !== camera.y || revealed.zoom !== camera.zoom) {
+        hovered = undefined;
+        placed = true;
+      }
+      camera = revealed;
+    }
+  }
   return {
     ...state,
     graph,
@@ -96,8 +114,10 @@ export function applyGraph(state: MapState, graph: MapGraph): MapState {
     loading: false,
     loadedAt: Date.now(),
     selected,
-    hovered: state.hovered && layout.byId.has(state.hovered) ? state.hovered : undefined,
+    hovered,
     picked,
+    camera,
+    placed,
   };
 }
 
@@ -121,9 +141,9 @@ export function clearSelection(state: MapState): MapState {
   return { ...state, selected: undefined, picked: true };
 }
 
-/** Moves the camera by a screen delta and records the new view. */
+/** Moves the camera by a screen delta, records the new view and drops stale hover. */
 export function setCamera(state: MapState, camera: Camera): MapState {
-  return { ...state, camera, placed: true };
+  return { ...state, camera, placed: true, hovered: undefined };
 }
 
 /** True while a refresh is stale enough that the panel should ask for one on focus. */

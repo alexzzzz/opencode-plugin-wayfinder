@@ -10,6 +10,7 @@ import plugin from "@opencode/plugin";
 import { FIT_MARGIN, clampCamera, fitCamera, initialCamera, panCamera, revealCamera, zoomAt, zoomBy } from "./core/camera.ts";
 import { defaultSelection, nextFrontier, stepTicket } from "./core/map-layout.ts";
 import type { Direction } from "./core/nav.ts";
+import { refreshPollMs } from "./core/refresh.ts";
 import { hitTicket } from "./core/view.ts";
 import { createPanelStore, directoryKey, type StoreContext } from "./lifecycle.ts";
 import { renderPanel, ROOT_KEY, type PanelActions } from "./render.ts";
@@ -91,11 +92,13 @@ export default plugin.defineWindow((ctx) => {
     if (state.layout) {
       if (!state.camera || !state.placed) {
         const selected = state.selected ? state.layout.byId.get(state.selected) : undefined;
-        state = { ...state, viewport, camera: initialCamera(state.layout.bounds, selected, viewport), placed: true };
+        state = { ...state, viewport, camera: initialCamera(state.layout.bounds, selected, viewport), placed: true, hovered: undefined };
       } else {
         // A refreshed map can change bounds or shrink the stage; keep the camera within reach.
         const camera = clampCamera(state.camera, state.layout.bounds, viewport);
-        state = sameCamera(camera, state.camera) && sameViewport ? { ...state, viewport } : { ...state, viewport, camera };
+        state = !sameCamera(camera, state.camera) || !sameViewport
+          ? { ...state, viewport, camera, hovered: undefined }
+          : { ...state, viewport };
       }
     } else if (!sameViewport) {
       state = { ...state, viewport };
@@ -126,7 +129,7 @@ export default plugin.defineWindow((ctx) => {
       const point = anchor ?? { x: current.viewport.width / 2, y: current.viewport.height / 2 };
       const next = clampCamera(zoomBy(current.camera, point, factor), current.layout.bounds, current.viewport);
       if (sameCamera(next, current.camera)) return;
-      update((state) => setCamera({ ...state, hovered: undefined }, next));
+      update((state) => setCamera(state, next));
     };
 
     const zoomTo = (zoom: number) => {
@@ -142,7 +145,7 @@ export default plugin.defineWindow((ctx) => {
       const current = live();
       if (!current) return;
       const next = clampCamera(fitCamera(current.layout.bounds, current.viewport, FIT_MARGIN, 1), current.layout.bounds, current.viewport);
-      update((state) => setCamera({ ...state, hovered: undefined }, next));
+      update((state) => setCamera(state, next));
     };
 
     const select = (id: string | undefined) => {
@@ -208,7 +211,7 @@ export default plugin.defineWindow((ctx) => {
         }
         if (press.moved) {
           const next = panCamera(current.camera, dx, dy, current.layout.bounds, current.viewport);
-          update((state) => setCamera({ ...state, hovered: undefined }, next));
+          update((state) => setCamera(state, next));
           return;
         }
       }
@@ -271,7 +274,7 @@ export default plugin.defineWindow((ctx) => {
         next = panCamera(camera, -dx, -dy, layout.bounds, viewport);
       }
       if (sameCamera(next, camera)) return;
-      update((state) => setCamera({ ...state, hovered: undefined }, next));
+      update((state) => setCamera(state, next));
     };
 
     const onKey = (event: UiEvent) => {
@@ -411,6 +414,6 @@ export default plugin.defineWindow((ctx) => {
       const state = store.peekState(directory);
       if (state && needsRefresh(state, now)) void store.refresh(directory);
     }
-  }, 10_000);
+  }, refreshPollMs());
   ctx.Disposing.Connect(() => clearInterval(timer));
 });

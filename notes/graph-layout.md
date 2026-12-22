@@ -16,7 +16,7 @@ them too; the desktop card and wire geometry is in `gui/core/map-layout.ts` and 
 | File | Role |
 | --- | --- |
 | `src/layout.ts` | Pure layout: layering, ordering, edge routing and layout warnings, plus `frontierOf`, `shortId` and `measureColumns`. No terminal, no renderer. |
-| `src/width.ts` | Pure display width: splits text into grapheme clusters and measures terminal columns with the runtime's terminal width facility (`Bun.stringWidth`), with wide East Asian and emoji clusters as two columns, combining marks as zero, and narrow text as one. |
+| `src/width.ts` | TUI import path over `gui/core/width.ts`: pure display width that splits text into grapheme clusters and measures columns with the runtime's terminal width facility (`Bun.stringWidth`), with a wide East Asian and emoji estimate for hosts without it. Also owns the shared greedy wrap used by the TUI grid and Desktop card titles. |
 | `src/grid.ts` | Cell grid with box-drawing glyph merge, display-width text and line runs, clipping, wrapping, rows and cell roles. The grid keeps one entry per terminal column, with an empty continuation cell after a wide glyph. |
 | `src/paint.ts` | Host-agnostic panel paint: writes the cell grid to a paint sink as one whole grapheme cluster per non-continuation cell at its grid column, preserving each cell's colours. |
 | `src/legend.ts` | Legend card: plans its rows for the panel height and draws the key in the bottom-right corner. |

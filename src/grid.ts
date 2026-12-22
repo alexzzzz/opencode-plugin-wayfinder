@@ -5,7 +5,7 @@
  * the grid can be read and checked without a map.
  */
 
-import { cleanText, clusterWidth, displayWidth, graphemes } from "./width.ts";
+import { cleanText, clusterWidth, displayWidth, graphemes, wrapText } from "./width.ts";
 
 export { clusterWidth, displayWidth, graphemes };
 
@@ -308,39 +308,5 @@ export function clip(value: string, width: number): string {
  * the box grows instead.
  */
 export function wrap(value: string, width: number): string[] {
-  if (width <= 0) return [];
-  value = cleanText(value);
-  const lines: string[] = [];
-  let line = "";
-  const flush = () => {
-    if (!line) return;
-    lines.push(line);
-    line = "";
-  };
-  for (const word of value.split(/\s+/)) {
-    if (!word) continue;
-    const wordWidth = displayWidth(word);
-    if (line && displayWidth(line) + 1 + wordWidth > width) flush();
-    if (wordWidth > width) {
-      let chunk = "";
-      let used = 0;
-      for (const cluster of graphemes(word)) {
-        const clusterColumns = clusterWidth(cluster);
-        if (used > 0 && used + clusterColumns > width) {
-          flush();
-          line = chunk;
-          chunk = "";
-          used = 0;
-        }
-        chunk += cluster;
-        used += clusterColumns;
-      }
-      flush();
-      line = chunk;
-      continue;
-    }
-    line = line ? `${line} ${word}` : word;
-  }
-  flush();
-  return lines;
+  return wrapText(value, width);
 }

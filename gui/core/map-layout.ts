@@ -12,15 +12,11 @@
  */
 
 import { measureColumns } from "./layout.ts";
-import { frontierOf, shortId, type MapGraph, type Ticket } from "./model.ts";
+import { frontierOf, shortId, type MapGraph, type Point, type Ticket } from "./model.ts";
 import { step, type Direction, type Target } from "./nav.ts";
+import { wrapText } from "./width.ts";
 
 export type TicketState = "ready" | "claimed" | "blocked" | "done" | "dropped" | "map";
-
-export interface Point {
-  x: number;
-  y: number;
-}
 
 export type Rect = Target;
 
@@ -71,8 +67,6 @@ export interface MapNode {
   h: number;
   /** Wrapped title lines the card height was computed for. */
   lines: string[];
-  /** Text used in the compact mark level. */
-  label: string;
 }
 
 export interface MapEdge {
@@ -142,107 +136,9 @@ export function stateOf(ticket: Ticket, frontier: ReadonlySet<string>): TicketSt
   return "blocked";
 }
 
-const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const MARK = /\p{Mark}/u;
-const PICTOGRAPHIC = /\p{Extended_Pictographic}/u;
-
-/** Splits text into grapheme clusters, the units a reader sees as one glyph. */
-export function graphemes(value: string): string[] {
-  const clusters: string[] = [];
-  for (const part of segmenter.segment(value)) clusters.push(part.segment);
-  return clusters;
-}
-
-function isZeroWidth(cp: number): boolean {
-  return (
-    cp === 0x200d ||
-    (cp >= 0xfe00 && cp <= 0xfe0f) ||
-    (cp >= 0x1f3fb && cp <= 0x1f3ff) ||
-    (cp >= 0xe0100 && cp <= 0xe01ef)
-  );
-}
-
-function isWide(cp: number): boolean {
-  return (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    cp === 0x2329 ||
-    cp === 0x232a ||
-    (cp >= 0x2600 && cp <= 0x27bf) ||
-    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe10 && cp <= 0xfe19) ||
-    (cp >= 0xfe30 && cp <= 0xfe6f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f1e6 && cp <= 0x1f1ff) ||
-    (cp >= 0x1f300 && cp <= 0x1faff) ||
-    (cp >= 0x20000 && cp <= 0x3fffd)
-  );
-}
-
-/** Display width of one grapheme cluster at the card title size. */
-export function clusterWidth(cluster: string): number {
-  if (!cluster) return 0;
-  let width = 0;
-  for (const char of cluster) {
-    const cp = char.codePointAt(0)!;
-    if (cp === 0x20e3) return 2;
-    if (isZeroWidth(cp) || MARK.test(char)) continue;
-    if (isWide(cp) || PICTOGRAPHIC.test(char)) return 2;
-    width += 1;
-  }
-  return width;
-}
-
-/** Display width of text, measuring grapheme clusters and wide glyphs. */
-export function displayWidth(value: string): number {
-  let width = 0;
-  for (const cluster of graphemes(value)) width += clusterWidth(cluster);
-  return width;
-}
-
 /** Greedy word wrap for the card layout, splitting long words between graphemes. */
 export function wrapTitle(text: string, maxChars = TITLE_CHARS): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return [""];
-  const limit = Math.max(1, maxChars);
-  const lines: string[] = [];
-  let current = "";
-  const flush = () => {
-    if (current) lines.push(current);
-    current = "";
-  };
-  for (const word of words) {
-    const wordWidth = displayWidth(word);
-    if (wordWidth > limit) {
-      flush();
-      let rest = "";
-      for (const cluster of graphemes(word)) {
-        const width = clusterWidth(cluster);
-        if (!rest) {
-          if (width > limit) lines.push(cluster);
-          else rest = cluster;
-        } else if (displayWidth(rest) + width <= limit) {
-          rest += cluster;
-        } else {
-          lines.push(rest);
-          rest = cluster;
-        }
-      }
-      current = rest;
-      continue;
-    }
-    if (!current) {
-      current = word;
-    } else if (displayWidth(current) + 1 + wordWidth <= limit) {
-      current += ` ${word}`;
-    } else {
-      lines.push(current);
-      current = word;
-    }
-  }
-  flush();
+  const lines = wrapText(text, Math.max(1, maxChars));
   return lines.length ? lines : [""];
 }
 
@@ -254,11 +150,6 @@ export function portHeight(count: number): number {
 export function cardHeight(lines: string[], ports = 0): number {
   const title = Math.round(PAD_Y * 2 + HEADER_H + CARD_GAP + lines.length * TITLE_LINE_H);
   return Math.max(CARD_MIN_H, title, portHeight(ports));
-}
-
-/** The compact label the mark level draws. */
-export function markLabel(ticket: Ticket, state: TicketState): string {
-  return `${glyphOf(state)} ${shortId(ticket.id)}`;
 }
 
 /** Splits a map's layout warnings from its source warnings without duplicates. */
@@ -324,9 +215,7 @@ function corridorRow(
 export function layoutMap(graph: MapGraph): MapLayout {
   const tickets = graph.tickets;
   const frontier = frontierOf(tickets);
-  const { layers: layerIds, warnings: rawWarnings } = measureColumns(tickets);
-  // columnsOf already puts ticket warnings, unknown blockers and omitted cycles into
-  // its warnings. The omitted dependency list is derived the same way the TUI does.
+  const { layers: layerIds, warnings: rawWarnings, omittedDependencies } = measureColumns(tickets);
   const work = tickets.filter((ticket) => ticket.type !== "map");
   const workById = new Map(work.map((ticket) => [ticket.id, ticket]));
   const warnings = [...rawWarnings];
@@ -354,7 +243,6 @@ export function layoutMap(graph: MapGraph): MapLayout {
         w: CARD_W,
         h,
         lines,
-        label: markLabel(ticket, state),
       };
       cards.push(node);
       nodes.push(node);
@@ -363,14 +251,12 @@ export function layoutMap(graph: MapGraph): MapLayout {
     layers.push(cards);
   });
 
-  const layerOf = new Map(nodes.map((node) => [node.id, node.layer]));
   const outgoing = new Map<string, string[]>();
   const incoming = new Map<string, string[]>();
   for (const node of nodes) {
     outgoing.set(node.id, []);
     incoming.set(node.id, []);
   }
-  const omittedDependencies: Array<{ from: string; to: string }> = [];
   const pending: Array<{ from: MapNode; to: MapNode }> = [];
   for (const node of nodes) {
     const ticket = node.ticket;
@@ -378,14 +264,10 @@ export function layoutMap(graph: MapGraph): MapLayout {
       if (blockerId === node.id) continue;
       const blocker = byId.get(blockerId);
       if (!blocker) continue;
-      const fromLayer = layerOf.get(blockerId)!;
-      const toLayer = node.layer;
-      if (fromLayer < toLayer) {
+      if (blocker.layer < node.layer) {
         outgoing.get(blockerId)!.push(node.id);
         incoming.get(node.id)!.push(blockerId);
         pending.push({ from: blocker, to: node });
-      } else {
-        omittedDependencies.push({ from: blockerId, to: node.id });
       }
     }
   }
@@ -636,15 +518,6 @@ export function arrowHead(edge: MapEdge, worldToView: (point: Point) => Point, s
     [back + size * 0.35, tip.y],
     [back, tip.y + half],
   ];
-}
-
-/** Hit test a view-space point against the map cards. Topmost (last drawn) wins. */
-export function ticketAt(layout: MapLayout, world: Point): MapNode | undefined {
-  for (let index = layout.nodes.length - 1; index >= 0; index--) {
-    const node = layout.nodes[index]!;
-    if (world.x >= node.x && world.x <= node.x + node.w && world.y >= node.y && world.y <= node.y + node.h) return node;
-  }
-  return undefined;
 }
 
 /** Arrow-key movement over the card geometry, using the shared navigation rules. */

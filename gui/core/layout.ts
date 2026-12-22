@@ -10,14 +10,9 @@
  * much of the result fits.
  */
 
-import { shortId, ticketWarning, upstreamOf, type Ticket } from "./model.ts";
+import { shortId, ticketWarning, upstreamOf, type Point, type Ticket } from "./model.ts";
 
 export * from "./model.ts";
-
-export interface Point {
-  x: number;
-  y: number;
-}
 
 /** The directions one routed wire uses in a cell. */
 export interface CellTrace {
@@ -329,11 +324,20 @@ function columnsOf(tickets: Ticket[]): Columns {
 
 /**
  * The columns of a map, for a caller that has to size something before anything is drawn:
- * the rows a box map spends on its tallest column, and the warnings it shows.
+ * the rows a box map spends on its tallest column, the warnings it shows and the
+ * dependencies omitted by the router.
  */
-export function measureColumns(tickets: Ticket[]): { layers: string[][]; warnings: string[] } {
+export function measureColumns(tickets: Ticket[]): {
+  layers: string[][];
+  warnings: string[];
+  omittedDependencies: Array<{ from: string; to: string }>;
+} {
   const columns = columnsOf(tickets);
-  return { layers: columns.layers, warnings: columns.warnings };
+  return {
+    layers: columns.layers,
+    warnings: columns.warnings,
+    omittedDependencies: columns.omittedDependencies,
+  };
 }
 
 export function layoutGraph(tickets: Ticket[], options: LayoutOptions): Layout {
