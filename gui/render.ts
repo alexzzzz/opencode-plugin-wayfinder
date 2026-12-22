@@ -22,10 +22,9 @@ import {
   type MapEdge,
   type MapLayout,
   type MapNode,
-  type Point,
   type TicketState,
 } from "./core/map-layout.ts";
-import { shortId } from "./core/model.ts";
+import { shortId, type Point } from "./core/model.ts";
 import { MARK_ZOOM, boxRect, markRect } from "./core/view.ts";
 import { panelSizes, type MapState } from "./state.ts";
 

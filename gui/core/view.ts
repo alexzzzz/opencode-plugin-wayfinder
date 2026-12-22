@@ -8,8 +8,8 @@
  */
 
 import { worldToView, type Camera } from "./camera.ts";
-import type { BoxRect, MapLayout, MapNode, Point } from "./map-layout.ts";
-import { shortId } from "./model.ts";
+import type { BoxRect, MapLayout, MapNode } from "./map-layout.ts";
+import { shortId, type Point } from "./model.ts";
 
 /** Below this zoom a ticket is a compact mark chip instead of a full card. */
 export const MARK_ZOOM = 0.72;

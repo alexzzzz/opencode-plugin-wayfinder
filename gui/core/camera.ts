@@ -6,7 +6,8 @@
  * of a zoom, the fit bounds and the pan clamp checkable without the host.
  */
 
-import type { MapBounds, Point, Rect } from "./map-layout.ts";
+import type { MapBounds, Rect } from "./map-layout.ts";
+import type { Point } from "./model.ts";
 
 export interface Camera {
   /** View-space x of world origin. */

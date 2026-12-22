@@ -25,6 +25,12 @@ export interface Ticket {
   warnings?: string[];
 }
 
+/** A point in layout, world or view space. */
+export interface Point {
+  x: number;
+  y: number;
+}
+
 /**
  * What a ticket hangs off. Only blockers block: the map owns every ticket, which is
  * true of all of them and says nothing, so containment is not an edge and does not

@@ -25,8 +25,8 @@ export function directoryKey(directory: string): string {
 export interface StoreContext {
   /** The current state for this controller's directory. */
   state(): MapState;
-  /** Applies a pure transition while this lifecycle entry is still live. */
-  update(mutator: (state: MapState) => MapState, fire?: boolean): MapState;
+  /** Applies a pure transition while this lifecycle entry is still live; undefined once released. */
+  update(mutator: (state: MapState) => MapState, fire?: boolean): MapState | undefined;
   /** Refreshes this directory through the shared per-directory in-flight guard. */
   refresh(): Promise<void>;
   /** Asks the host to redraw. */
@@ -87,14 +87,20 @@ export function createPanelStore<TController>(options: PanelStoreOptions<TContro
     return entry;
   };
 
+  const updateEntry = (
+    entry: Entry<TController> | undefined,
+    mutator: (state: MapState) => MapState,
+    shouldFire: boolean,
+  ): MapState | undefined => {
+    if (!entry || entries.get(entry.key) !== entry) return undefined;
+    entry.state = mutator(entry.state);
+    if (shouldFire) fire();
+    return entry.state;
+  };
+
   const contextFor = (entry: Entry<TController>): StoreContext => ({
     state: () => entry.state,
-    update: (mutator, shouldFire = true) => {
-      if (entries.get(entry.key) !== entry) return entry.state;
-      entry.state = mutator(entry.state);
-      if (shouldFire) fire();
-      return entry.state;
-    },
+    update: (mutator, shouldFire = true) => updateEntry(entry, mutator, shouldFire),
     refresh: () => refreshKey(entry.key),
     fire,
   });
@@ -175,11 +181,7 @@ export function createPanelStore<TController>(options: PanelStoreOptions<TContro
       return refreshKey(directoryKey(directory));
     },
     update(directory, mutator, shouldFire = true) {
-      const entry = entries.get(directoryKey(directory));
-      if (!entry) return undefined;
-      entry.state = mutator(entry.state);
-      if (shouldFire) fire();
-      return entry.state;
+      return updateEntry(entries.get(directoryKey(directory)), mutator, shouldFire);
     },
   };
 }

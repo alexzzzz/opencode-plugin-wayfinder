@@ -18,10 +18,10 @@ import {
   layoutMap,
   nextFrontier,
   stepTicket,
-  ticketAt,
   wrapTitle,
 } from "../gui/core/map-layout.ts";
 import type { MapGraph } from "../gui/core/model.ts";
+import { displayWidth } from "../src/width.ts";
 import {
   FIT_MARGIN,
   MAX_ZOOM,
@@ -38,8 +38,8 @@ import {
   type Viewport,
 } from "../gui/core/camera.ts";
 import { MARK_ZOOM, boxRect, hitTicket, markRect } from "../gui/core/view.ts";
-import { REFRESH_MS } from "../gui/core/refresh.ts";
-import { createPanelStore, directoryKey } from "../gui/lifecycle.ts";
+import { REFRESH_MS, refreshPollMs } from "../gui/core/refresh.ts";
+import { createPanelStore, directoryKey, type StoreContext } from "../gui/lifecycle.ts";
 import {
   BANNER_H,
   HEADER_H,
@@ -132,7 +132,13 @@ const layout = layoutMap(sample);
 check("layout draws one card per work ticket, not the map issue", layout.nodes.length === sample.tickets.length - 1);
 check("the map issue is counted separately", layout.counts.map === 1);
 check("ready, blocked, claimed, done and dropped states appear", layout.counts.ready === 3 && layout.counts.blocked === 3 && layout.counts.claimed === 1 && layout.counts.done === 1 && layout.counts.dropped === 1);
-check("the layout preserves a source warning under the map", layoutMap({ ...sample, warnings: [] }).warnings.length === 0);
+const preservedWarning = "source warning preserved under the map";
+const warnedState = applyGraph(createState("G:/repo"), { ...sample, warnings: [preservedWarning] });
+check(
+  "the loaded map preserves a source warning under the map",
+  warnedState.warnings.filter((warning) => warning === preservedWarning).length === 1 &&
+    layoutMap({ ...sample, warnings: [] }).warnings.length === 0,
+);
 check("the frontier holds the open unblocked unclaimed tickets", layout.frontier.has("gh:1") && layout.frontier.has("gh:8") && layout.frontier.has("gh:4") && !layout.frontier.has("gh:6") && !layout.frontier.has("gh:5"));
 check("columns are ordered left to right by dependency", (layout.byId.get("gh:2")?.layer ?? -1) > (layout.byId.get("gh:1")?.layer ?? 99));
 check("a dependency edge is routed for each cross-column blocker", layout.edges.length === 9);
@@ -140,8 +146,16 @@ check("a dependency edge is routed for each cross-column blocker", layout.edges.
 // Card geometry: fixed width, ordered columns, no overlap.
 for (const node of layout.nodes) {
   check(`${node.id} keeps the fixed card width`, node.w === 240);
-  check(`${node.id} keeps its wrapped lines within the card`, node.lines.length >= 1 && node.h >= cardHeight(node.lines));
+  check(
+    `${node.id} wraps its title within the card width`,
+    node.lines.length >= 1 && node.lines.every((line) => displayWidth(line) <= 28),
+  );
+  check(`${node.id} keeps at least the minimum card height`, node.h >= CARD_MIN_H);
 }
+const longNode = layout.byId.get("gh:9")!;
+const oneLineNode = layout.byId.get("gh:3")!;
+check("the long-title card wraps to four lines and grows to the 113 title height", longNode.lines.length === 4 && longNode.h === 113);
+check("a one-line title card keeps the minimum 68 height", oneLineNode.lines.length === 1 && oneLineNode.h === 68);
 let overlap = false;
 for (let i = 0; i < layout.nodes.length; i++) {
   for (let j = i + 1; j < layout.nodes.length; j++) {
@@ -206,7 +220,7 @@ check("no two cards overlap", !overlap);
   check("a 29-dependent fan and a 30-blocker ticket lay out every wire port", fan.edges.length === 59);
   check("every dense wire port stays inside its card padding", portsInside);
   check("dense ports keep a readable minimum spacing", spacingOk);
-  check("dense fan and blocker cards grow vertically for their ports", hub.h > CARD_MIN_H && receiver.h > CARD_MIN_H);
+  check("dense fan and blocker cards grow to the literal heights their ports need", hub.h === 258 && receiver.h === 266);
   check("dense fan cards do not overlap", !fanOverlap);
 }
 
@@ -220,9 +234,16 @@ check("no two cards overlap", !overlap);
   };
   const cjkLayout = layoutMap(cjkGraph);
   const cjkNode = cjkLayout.byId.get("gh:2")!;
-  check("a CJK card renders its wrapped lines and matching height", cjkNode.lines.join("") === cjkGraph.tickets[1]!.title && cjkNode.lines.length >= 2 && cjkNode.h === cardHeight(cjkNode.lines));
+  check(
+    "a CJK card wraps to three lines at literal widths and grows to the 96 title height",
+    cjkNode.lines.join("") === cjkGraph.tickets[1]!.title &&
+      cjkNode.lines.length === 3 &&
+      cjkNode.h === 96 &&
+      cjkNode.lines.map((line) => displayWidth(line)).join(",") === "28,28,8",
+  );
 
-  const emojiTitle = `${emoji}${emoji}${emoji} ${emoji}${emoji}${emoji} ${emoji}${emoji}${emoji} ${emoji}${emoji}${emoji}`;
+  const emojiGroup = emoji.repeat(3);
+  const emojiTitle = Array.from({ length: 6 }, () => emojiGroup).join(" ");
   const emojiGraph: MapGraph = {
     id: "gh:1",
     title: "Emoji",
@@ -232,8 +253,14 @@ check("no two cards overlap", !overlap);
   const emojiLayout = layoutMap(emojiGraph);
   const emojiNode = emojiLayout.byId.get("gh:2")!;
   check(
-    "an emoji title in a layout keeps whole glyphs on every wrapped line",
-    emojiNode.lines.join(" ") === emojiTitle && emojiNode.lines.every((line) => line.length > 0 && !loneSurrogate.test(line)) && emojiNode.h === cardHeight(emojiNode.lines),
+    "an emoji layout title wraps across lines with whole glyphs on both lines and the 79 title height",
+    emojiNode.lines.length === 2 &&
+      emojiNode.h === 79 &&
+      emojiNode.lines.join(" ") === emojiTitle &&
+      emojiNode.lines.every(
+        (line) => line.length > 0 && !loneSurrogate.test(line) && line.split(" ").every((word) => word === emojiGroup) && line.includes(emoji),
+      ) &&
+      emojiNode.lines.map((line) => displayWidth(line)).join(",") === "27,13",
   );
 }
 
@@ -362,8 +389,10 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
 // Hit testing and keyboard navigation use the same geometry.
 {
   const node = layout.byId.get("gh:4")!;
-  check("ticketAt hits a card", ticketAt(layout, { x: node.x + 5, y: node.y + 5 })?.id === "gh:4");
-  check("ticketAt misses empty space", ticketAt(layout, { x: layout.bounds.maxX - 2, y: layout.bounds.maxY - 2 }) === undefined);
+  const camera = { x: 0, y: 0, zoom: 1 };
+  const rect = boxRect(node, camera);
+  check("hitTicket hits a card", hitTicket(layout, camera, { x: rect.x + 5, y: rect.y + 5 })?.id === "gh:4");
+  check("hitTicket misses empty space", hitTicket(layout, camera, { x: layout.bounds.maxX - 2, y: layout.bounds.maxY - 2 }) === undefined);
   check("defaultSelection starts on a ready ticket", layout.frontier.has(defaultSelection(layout) ?? ""));
 }
 
@@ -473,11 +502,13 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
   const viewport: Viewport = { width: 900, height: 600 };
   const fit = fitCamera(layout.bounds, viewport);
   check("fit never zooms past 100%", fit.zoom <= 1);
+  const fitTopLeft = worldToView(fit, { x: layout.bounds.minX, y: layout.bounds.minY });
+  const fitBottomRight = worldToView(fit, { x: layout.bounds.maxX, y: layout.bounds.maxY });
   check("fit keeps the bounds inside the margin", fit.zoom <= MIN_ZOOM || (
-    layout.bounds.minX * fit.zoom + fit.x >= FIT_MARGIN - 0.01 &&
-    layout.bounds.maxX * fit.zoom + fit.x <= viewport.width - FIT_MARGIN + 0.01 &&
-    layout.bounds.minY * fit.zoom + fit.y >= FIT_MARGIN - 0.01 &&
-    layout.bounds.maxY * fit.zoom + fit.y <= viewport.height - FIT_MARGIN + 0.01
+    fitTopLeft.x >= FIT_MARGIN - 0.01 &&
+    fitBottomRight.x <= viewport.width - FIT_MARGIN + 0.01 &&
+    fitTopLeft.y >= FIT_MARGIN - 0.01 &&
+    fitBottomRight.y <= viewport.height - FIT_MARGIN + 0.01
   ));
   const smallGraph: MapGraph = {
     id: "gh:1",
@@ -572,25 +603,66 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
   const droppedGraph: MapGraph = { ...sample, tickets: sample.tickets.filter((t) => t.id !== "gh:6") };
   const dropped = applyGraph(beginLoad(refreshed), droppedGraph);
   check("a refresh drops a vanished selection and re-defaults", dropped.selected !== "gh:6" && dropped.selected !== undefined && dropped.picked === false);
+  {
+    const selectionBefore = setCamera(selectTicket(applyGraph(createState("G:/repo"), sample), "gh:6"), {
+      x: -1000.8,
+      y: 248.65,
+      zoom: 1.3,
+    });
+    const revealViewport = { width: 900, height: 800 };
+    const revealed = applyGraph(beginLoad({ ...selectionBefore, viewport: revealViewport }), droppedGraph);
+    const defaultId = revealed.selected;
+    const defaultNode = defaultId ? revealed.layout?.byId.get(defaultId) : undefined;
+    const topLeft = defaultNode && revealed.camera ? worldToView(revealed.camera, { x: defaultNode.x, y: defaultNode.y }) : undefined;
+    const bottomRight = defaultNode && revealed.camera ? worldToView(revealed.camera, { x: defaultNode.x + defaultNode.w, y: defaultNode.y + defaultNode.h }) : undefined;
+    check(
+      "a refresh that drops the selected ticket reveals the new default without changing zoom",
+      defaultId !== undefined &&
+        defaultNode !== undefined &&
+        topLeft !== undefined &&
+        bottomRight !== undefined &&
+        revealed.camera?.zoom === selectionBefore.camera?.zoom &&
+        topLeft.x >= FIT_MARGIN - 0.01 &&
+        bottomRight.x <= revealViewport.width - FIT_MARGIN + 0.01 &&
+        topLeft.y >= FIT_MARGIN - 0.01 &&
+        bottomRight.y <= revealViewport.height - FIT_MARGIN + 0.01,
+    );
+
+    const visibleBefore = setCamera(selectTicket(applyGraph(createState("G:/repo"), sample), "gh:6"), { x: 100, y: 100, zoom: 1 });
+    const wideViewport = { width: 2000, height: 800 };
+    const visibleAfter = applyGraph(beginLoad({ ...visibleBefore, viewport: wideViewport }), droppedGraph);
+    check(
+      "a refresh reveal leaves an already visible default and the user's pan untouched",
+      visibleAfter.camera?.x === 100 && visibleAfter.camera?.y === 100 && visibleAfter.camera?.zoom === 1 && visibleAfter.selected !== "gh:6",
+    );
+  }
   const cleared = clearSelection(loaded);
   const afterClear = applyGraph(beginLoad(cleared), sample);
   check("a human clearing the selection survives a refresh", afterClear.selected === undefined && afterClear.picked);
   const timed = { ...loaded, loadedAt: 1000 };
   check("needsRefresh waits for the interval", !needsRefresh(timed, 1000 + REFRESH_MS - 1) && needsRefresh(timed, 1000 + REFRESH_MS));
+  check(
+    "Desktop refresh polling is derived from the shared refresh interval",
+    refreshPollMs() === refreshPollMs(REFRESH_MS) &&
+      refreshPollMs(REFRESH_MS) === 10_000 &&
+      refreshPollMs(REFRESH_MS) < REFRESH_MS &&
+      refreshPollMs(6_000) === 2_000 &&
+      refreshPollMs(0) === 1,
+  );
   const cleanState = applyGraph(createState("G:/repo"), { ...sample, warnings: [] });
   const sizeWithBanner = panelSizes(760, 700, withError);
   const sizeClean = panelSizes(760, 700, { ...cleanState, layout: layoutMap({ ...sample, warnings: [] }) });
   check("an error banner takes room from the stage", sizeClean.banner === 0 && sizeWithBanner.banner === BANNER_H && sizeClean.stage.height - sizeWithBanner.stage.height === BANNER_H);
   check("panel chrome heights stay fixed", sizeClean.header === HEADER_H && sizeClean.detail > 0 && sizeClean.legend === LEGEND_H);
   check("a narrow panel switches to compact chrome", panelSizes(400, 700, loaded).compact && !sizeClean.compact);
-  state = setCamera(loaded, { x: 1, y: 2, zoom: 1.5 });
-  check("setCamera marks the view placed", state.camera?.zoom === 1.5 && state.placed);
+  state = setCamera({ ...loaded, hovered: "gh:4" }, { x: 1, y: 2, zoom: 1.5 });
+  check("setCamera marks the view placed and clears stale hover", state.camera?.zoom === 1.5 && state.placed && state.hovered === undefined);
 }
 
 // Panel lifecycle: close releases per-directory state and controller, late results
 // are discarded, reopen loads fresh state, and refreshes never overlap per directory.
 {
-  type FakeController = { directory: string };
+  type FakeController = { directory: string; ctx?: StoreContext };
   const calls: Array<{ resolve: (graph: MapGraph) => void; reject: (error: Error) => void }> = [];
   let loads = 0;
   const store = createPanelStore<FakeController>({
@@ -600,7 +672,7 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
         calls.push({ resolve, reject });
       });
     },
-    createController: (directory) => ({ directory }),
+    createController: (directory, ctx) => ({ directory, ctx }),
   });
 
   check(
@@ -631,6 +703,12 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
       store.openDirectories().length === 0 &&
       store.peekState("G:/repo") === undefined &&
       store.peekController("G:/repo") === undefined,
+  );
+  check(
+    "updates through a released controller or store return undefined without recreating state",
+    firstController.ctx?.update((state) => selectTicket(state, "gh:1")) === undefined &&
+      store.update("G:/repo", (state) => selectTicket(state, "gh:1")) === undefined &&
+      store.peekState("G:/repo") === undefined,
   );
 
   calls[0]!.resolve(sample);
@@ -800,6 +878,7 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
   check("package exports the GUI manifest", pkg.exports["./gui-experimental"] === "./gui/plugin.toml");
   const init = readFileSync(new URL("../gui/init.ts", import.meta.url), "utf8");
   check("the desktop plugin registers the /wayfinder command and map panel", init.includes('slash: { name: "wayfinder" }') && init.includes("ctx.AddPanel(") && init.includes('id: PANEL_ID'));
+  check("the desktop plugin schedules refresh polling from the shared interval helper", init.includes("refreshPollMs()"));
 }
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
