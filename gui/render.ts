@@ -26,12 +26,12 @@ import {
   type TicketState,
 } from "./core/map-layout.ts";
 import { shortId } from "./core/model.ts";
+import { MARK_ZOOM, boxRect, markRect } from "./core/view.ts";
 import { panelSizes, type MapState } from "./state.ts";
 
-export const ROOT_KEY = "wayfinder:map-root";
+export { MARK_ZOOM, markRect } from "./core/view.ts";
 
-/** Below this zoom a ticket is a compact mark chip instead of a full card. */
-export const MARK_ZOOM = 0.72;
+export const ROOT_KEY = "wayfinder:map-root";
 
 /** Keys the map claims while its root has focus. */
 export const MAP_KEYS = [
@@ -89,16 +89,6 @@ function isQuiet(state: TicketState): boolean {
   return state === "done" || state === "dropped";
 }
 
-function screenRect(node: MapNode, camera: Camera) {
-  const topLeft = worldToView(camera, { x: node.x, y: node.y });
-  return {
-    x: topLeft.x,
-    y: topLeft.y,
-    w: node.w * camera.zoom,
-    h: node.h * camera.zoom,
-  };
-}
-
 function intersects(rect: { x: number; y: number; w: number; h: number }, viewport: Viewport, margin = 40): boolean {
   return (
     rect.x + rect.w >= -margin &&
@@ -106,20 +96,6 @@ function intersects(rect: { x: number; y: number; w: number; h: number }, viewpo
     rect.x <= viewport.width + margin &&
     rect.y <= viewport.height + margin
   );
-}
-
-/** Screen rectangle of a compact mark chip, shared by rendering and hit-testing. */
-export function markRect(node: MapNode, camera: Camera) {
-  const tag = shortId(node.id);
-  const w = Math.max(42, Math.round(20 + tag.length * 6.8));
-  const h = 22;
-  const rect = screenRect(node, camera);
-  return {
-    x: Math.round(rect.x + (rect.w - w) / 2),
-    y: Math.round(rect.y + (rect.h - h) / 2),
-    w,
-    h,
-  };
 }
 
 function renderHeader(view: View, state: MapState, sizes: ReturnType<typeof panelSizes>, actions: PanelActions): UiNode {
@@ -221,7 +197,7 @@ function renderBanner(state: MapState, sizes: ReturnType<typeof panelSizes>): Ui
 }
 
 function renderCard(node: MapNode, state: MapState, camera: Camera): UiNode {
-  const rect = screenRect(node, camera);
+  const rect = boxRect(node, camera);
   const zoom = camera.zoom;
   const selected = state.selected === node.id;
   const hovered = state.hovered === node.id;
@@ -268,12 +244,12 @@ function renderCard(node: MapNode, state: MapState, camera: Camera): UiNode {
             })
           : null,
       ]),
-      ui.text(node.ticket.title, {
+      ui.text(node.lines.join("\n"), {
         size: titleSize,
         lineHeight,
         weight: "medium",
         color: quiet ? "text-weak" : "text-strong",
-        wrap: true,
+        wrap: false,
       }),
     ],
   );
@@ -347,7 +323,7 @@ function buildShapes(state: MapState, layout: MapLayout, camera: Camera): Canvas
         strokeWidth: 1.5,
       });
     } else {
-      const rect = screenRect(focus, camera);
+      const rect = boxRect(focus, camera);
       const radius = Math.max(4, Math.round(10 * camera.zoom));
       shapes.push({
         kind: "rect",
@@ -385,7 +361,7 @@ function renderStage(view: View, state: MapState, sizes: ReturnType<typeof panel
   const children: UiNode[] = [];
 
   for (const node of layout.nodes) {
-    const rect = marks ? markRect(node, camera) : screenRect(node, camera);
+    const rect = marks ? markRect(node, camera) : boxRect(node, camera);
     if (!intersects(rect, viewport, 60)) continue;
     children.push(marks ? renderMark(node, state, camera) : renderCard(node, state, camera));
   }
@@ -394,7 +370,7 @@ function renderStage(view: View, state: MapState, sizes: ReturnType<typeof panel
     for (const edge of layout.edges) {
       const hot = Boolean(state.selected) && (edge.from === state.selected || edge.to === state.selected);
       const warm = Boolean(state.hovered) && (edge.from === state.hovered || edge.to === state.hovered);
-      if (!hot && !warm) continue;
+      if ((!hot && !warm) || !edge.labelVisible) continue;
       children.push(renderEdgeLabel(view, edge, camera, hot));
     }
   }

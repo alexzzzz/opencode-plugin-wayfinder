@@ -40,6 +40,24 @@ export const CARD_MIN_H = 68;
 export const TITLE_CHARS = 28;
 /** Map padding around the content bounds. */
 export const BOUNDS_PAD = 24;
+/** Vertical margins that keep wire ports inside a card's padding. */
+export const PORT_TOP = 18;
+export const PORT_BOTTOM = 16;
+export const PORT_MIN_GAP = 8;
+export const PORT_MAX_GAP = 16;
+/** Edge label box and collision search constants, in world points. */
+export const LABEL_H = 16;
+export const LABEL_GAP = 2;
+export const LABEL_CHAR_W = 6.2;
+export const LABEL_PAD_X = 3;
+export const LABEL_SEARCH_ROWS = 6;
+
+export interface BoxRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 
 export interface MapNode {
   id: string;
@@ -69,7 +87,12 @@ export interface MapEdge {
   points: Point[];
   start: Point;
   end: Point;
+  /** Placed top-left of the label box in world space. */
   labelAt: Point;
+  /** True when a free label row was found; false when the label was dropped. */
+  labelVisible: boolean;
+  /** World-space label box used for collision checks and rendering, when visible. */
+  labelRect?: BoxRect;
 }
 
 export interface MapBounds {
@@ -119,10 +142,71 @@ export function stateOf(ticket: Ticket, frontier: ReadonlySet<string>): TicketSt
   return "blocked";
 }
 
-/** Greedy word wrap for the card layout. A word longer than the line is split. */
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const MARK = /\p{Mark}/u;
+const PICTOGRAPHIC = /\p{Extended_Pictographic}/u;
+
+/** Splits text into grapheme clusters, the units a reader sees as one glyph. */
+export function graphemes(value: string): string[] {
+  const clusters: string[] = [];
+  for (const part of segmenter.segment(value)) clusters.push(part.segment);
+  return clusters;
+}
+
+function isZeroWidth(cp: number): boolean {
+  return (
+    cp === 0x200d ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0x1f3fb && cp <= 0x1f3ff) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
+}
+
+function isWide(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x2600 && cp <= 0x27bf) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f1e6 && cp <= 0x1f1ff) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  );
+}
+
+/** Display width of one grapheme cluster at the card title size. */
+export function clusterWidth(cluster: string): number {
+  if (!cluster) return 0;
+  let width = 0;
+  for (const char of cluster) {
+    const cp = char.codePointAt(0)!;
+    if (cp === 0x20e3) return 2;
+    if (isZeroWidth(cp) || MARK.test(char)) continue;
+    if (isWide(cp) || PICTOGRAPHIC.test(char)) return 2;
+    width += 1;
+  }
+  return width;
+}
+
+/** Display width of text, measuring grapheme clusters and wide glyphs. */
+export function displayWidth(value: string): number {
+  let width = 0;
+  for (const cluster of graphemes(value)) width += clusterWidth(cluster);
+  return width;
+}
+
+/** Greedy word wrap for the card layout, splitting long words between graphemes. */
 export function wrapTitle(text: string, maxChars = TITLE_CHARS): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [""];
+  const limit = Math.max(1, maxChars);
   const lines: string[] = [];
   let current = "";
   const flush = () => {
@@ -130,19 +214,28 @@ export function wrapTitle(text: string, maxChars = TITLE_CHARS): string[] {
     current = "";
   };
   for (const word of words) {
-    if (word.length > maxChars) {
+    const wordWidth = displayWidth(word);
+    if (wordWidth > limit) {
       flush();
-      let rest = word;
-      while (rest.length > maxChars) {
-        lines.push(rest.slice(0, maxChars));
-        rest = rest.slice(maxChars);
+      let rest = "";
+      for (const cluster of graphemes(word)) {
+        const width = clusterWidth(cluster);
+        if (!rest) {
+          if (width > limit) lines.push(cluster);
+          else rest = cluster;
+        } else if (displayWidth(rest) + width <= limit) {
+          rest += cluster;
+        } else {
+          lines.push(rest);
+          rest = cluster;
+        }
       }
       current = rest;
       continue;
     }
     if (!current) {
       current = word;
-    } else if (current.length + 1 + word.length <= maxChars) {
+    } else if (displayWidth(current) + 1 + wordWidth <= limit) {
       current += ` ${word}`;
     } else {
       lines.push(current);
@@ -153,8 +246,14 @@ export function wrapTitle(text: string, maxChars = TITLE_CHARS): string[] {
   return lines.length ? lines : [""];
 }
 
-export function cardHeight(lines: string[]): number {
-  return Math.max(CARD_MIN_H, Math.round(PAD_Y * 2 + HEADER_H + CARD_GAP + lines.length * TITLE_LINE_H));
+/** Height a card needs to keep every port inside its vertical padding. */
+export function portHeight(count: number): number {
+  return count > 1 ? PORT_TOP + PORT_BOTTOM + (count - 1) * PORT_MIN_GAP : 0;
+}
+
+export function cardHeight(lines: string[], ports = 0): number {
+  const title = Math.round(PAD_Y * 2 + HEADER_H + CARD_GAP + lines.length * TITLE_LINE_H);
+  return Math.max(CARD_MIN_H, title, portHeight(ports));
 }
 
 /** The compact label the mark level draws. */
@@ -264,16 +363,6 @@ export function layoutMap(graph: MapGraph): MapLayout {
     layers.push(cards);
   });
 
-  // Columns start on the same top line, like the TUI layout: a short column stays next
-  // to the blockers it hangs off instead of drifting down beside a tall neighbour.
-  for (const cards of layers) {
-    let cursor = 0;
-    for (const card of cards) {
-      card.y = cursor;
-      cursor += card.h + ROW_GAP;
-    }
-  }
-
   const layerOf = new Map(nodes.map((node) => [node.id, node.layer]));
   const outgoing = new Map<string, string[]>();
   const incoming = new Map<string, string[]>();
@@ -301,6 +390,23 @@ export function layoutMap(graph: MapGraph): MapLayout {
     }
   }
 
+  // Grow every card for the larger of its wrapped title and its port lists before
+  // columns are placed, so a dense fan never pushes a port outside its card.
+  for (const node of nodes) {
+    const ports = Math.max(outgoing.get(node.id)!.length, incoming.get(node.id)!.length);
+    node.h = cardHeight(node.lines, ports);
+  }
+
+  // Columns start on the same top line, like the TUI layout: a short column stays next
+  // to the blockers it hangs off instead of drifting down beside a tall neighbour.
+  for (const cards of layers) {
+    let cursor = 0;
+    for (const card of cards) {
+      card.y = cursor;
+      cursor += card.h + ROW_GAP;
+    }
+  }
+
   const portY = new Map<string, number>();
   const placePorts = (node: MapNode, others: string[]) => {
     const sorted = [...others].sort((a, b) => {
@@ -310,10 +416,10 @@ export function layoutMap(graph: MapGraph): MapLayout {
     });
     const count = sorted.length;
     if (!count) return;
-    const top = node.y + 18;
-    const bottom = node.y + node.h - 16;
+    const top = node.y + PORT_TOP;
+    const bottom = node.y + node.h - PORT_BOTTOM;
     const middle = node.y + node.h / 2;
-    const spacing = count > 1 ? Math.max(2.5, Math.min(16, (bottom - top) / (count - 1))) : 0;
+    const spacing = count > 1 ? Math.max(PORT_MIN_GAP, Math.min(PORT_MAX_GAP, (bottom - top) / (count - 1))) : 0;
     const span = spacing * (count - 1);
     const start = Math.max(top, Math.min(bottom - span, middle - span / 2));
     sorted.forEach((id, index) => {
@@ -343,7 +449,19 @@ export function layoutMap(graph: MapGraph): MapLayout {
         end,
       ];
       const labelAt = { x: start.x + 8, y: start.y - 9 };
-      edges.push({ key, from: from.id, to: to.id, fromLayer: from.layer, toLayer: to.layer, jump: false, points, start, end, labelAt });
+      edges.push({
+        key,
+        from: from.id,
+        to: to.id,
+        fromLayer: from.layer,
+        toLayer: to.layer,
+        jump: false,
+        points,
+        start,
+        end,
+        labelAt,
+        labelVisible: false,
+      });
       continue;
     }
     const ax = start.x + Math.round(COL_GAP * 0.34);
@@ -360,7 +478,19 @@ export function layoutMap(graph: MapGraph): MapLayout {
       end,
     ]);
     const labelAt = { x: start.x + 8, y: start.y - 9 };
-    edges.push({ key, from: from.id, to: to.id, fromLayer: from.layer, toLayer: to.layer, jump: true, points, start, end, labelAt });
+    edges.push({
+      key,
+      from: from.id,
+      to: to.id,
+      fromLayer: from.layer,
+      toLayer: to.layer,
+      jump: true,
+      points,
+      start,
+      end,
+      labelAt,
+      labelVisible: false,
+    });
   }
 
   // Bounds cover the cards and every routed wire, including a corridor above the map.
@@ -395,6 +525,44 @@ export function layoutMap(graph: MapGraph): MapLayout {
     width: maxX - minX + BOUNDS_PAD * 2,
     height: maxY - minY + BOUNDS_PAD * 2,
   };
+
+  // Place every edge label once, deterministically and independent of selection or hover,
+  // so hot labels keep their positions between renders. A label moves to the nearest free
+  // vertical row or is dropped rather than drawn over another label.
+  const labelLow = bounds.minY + 2;
+  const labelHigh = bounds.maxY - LABEL_H - 2;
+  const placedLabels: BoxRect[] = [];
+  const labelsOverlap = (a: BoxRect, b: BoxRect) =>
+    a.x < b.x + b.w + LABEL_GAP &&
+    a.x + a.w + LABEL_GAP > b.x &&
+    a.y < b.y + b.h + LABEL_GAP &&
+    a.y + a.h + LABEL_GAP > b.y;
+  for (const edge of edges) {
+    const width = Math.ceil(shortId(edge.to).length * LABEL_CHAR_W + LABEL_PAD_X * 2);
+    const x = edge.labelAt.x;
+    const desiredY = edge.labelAt.y;
+    let chosen: BoxRect | undefined;
+    for (let row = 0; row <= LABEL_SEARCH_ROWS && !chosen; row++) {
+      const offsets = row === 0 ? [0] : [row, -row];
+      for (const offset of offsets) {
+        const y = desiredY + offset * (LABEL_H + LABEL_GAP);
+        if (y < labelLow || y > labelHigh) continue;
+        const candidate: BoxRect = { x, y, w: width, h: LABEL_H };
+        if (placedLabels.some((other) => labelsOverlap(candidate, other))) continue;
+        chosen = candidate;
+        break;
+      }
+    }
+    if (chosen) {
+      edge.labelAt = { x: chosen.x, y: chosen.y };
+      edge.labelRect = chosen;
+      edge.labelVisible = true;
+      placedLabels.push(chosen);
+    } else {
+      edge.labelVisible = false;
+      edge.labelRect = undefined;
+    }
+  }
 
   const counts: Record<TicketState, number> = {
     ready: 0,

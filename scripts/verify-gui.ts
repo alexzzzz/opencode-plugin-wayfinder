@@ -9,6 +9,7 @@ import { GRAPHQL, graphqlArgs, parseGithubMap, type GithubPayload } from "../gui
 import {
   BOUNDS_PAD,
   CARD_MIN_H,
+  PAD_Y,
   arrowHead,
   cardHeight,
   defaultSelection,
@@ -29,12 +30,14 @@ import {
   fitCamera,
   initialCamera,
   panCamera,
+  revealCamera,
   viewToWorld,
   worldToView,
   zoomAt,
   zoomBy,
   type Viewport,
 } from "../gui/core/camera.ts";
+import { MARK_ZOOM, boxRect, hitTicket, markRect } from "../gui/core/view.ts";
 import {
   BANNER_H,
   HEADER_H,
@@ -97,6 +100,33 @@ check("a long word is split instead of clipped", wrapTitle("abcdefghijklmnop", 6
 check("cardHeight has a minimum", cardHeight([""]) === CARD_MIN_H);
 check("cardHeight grows per wrapped line", cardHeight(["a", "b", "c", "d"]) > cardHeight(["a"]));
 
+// Title wrapping measures grapheme clusters and display width, not UTF-16 units.
+const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+const emoji = "🚀";
+const emojiLines = wrapTitle(emoji.repeat(8), 5);
+check(
+  "emoji wrapping keeps whole glyphs on every line",
+  emojiLines.join("") === emoji.repeat(8) && emojiLines.length > 1 && emojiLines.every((line) => line.length > 0 && !loneSurrogate.test(line)),
+);
+check("emoji wrapping counts wide glyphs as two columns", emojiLines.every((line) => [...line].length * 2 <= 5));
+const family = "🧑‍💻";
+const familyLines = wrapTitle(`ab${family}cd`, 4);
+check(
+  "a ZWJ emoji cluster is never split across lines",
+  familyLines.join("") === `ab${family}cd` && familyLines.some((line) => line.includes(family)) && familyLines.every((line) => !/\u200D$/u.test(line) && !/^\u200D/u.test(line)),
+);
+const mixedEmojiLines = wrapTitle(`aaaa${emoji.repeat(3)}bbbb`, 6);
+check(
+  "mixed emoji wrapping keeps every line free of half a surrogate pair",
+  mixedEmojiLines.join("") === `aaaa${emoji.repeat(3)}bbbb` && mixedEmojiLines.every((line) => !loneSurrogate.test(line)),
+);
+const cjkTitle = "地图".repeat(16);
+const cjkLines = wrapTitle(cjkTitle);
+check(
+  "CJK titles wrap by display width without losing characters",
+  cjkLines.join("") === cjkTitle && cjkLines.length >= 2 && cjkLines.every((line) => [...line].length * 2 <= 28),
+);
+
 const layout = layoutMap(sample);
 check("layout draws one card per work ticket, not the map issue", layout.nodes.length === sample.tickets.length - 1);
 check("the map issue is counted separately", layout.counts.map === 1);
@@ -120,6 +150,91 @@ for (let i = 0; i < layout.nodes.length; i++) {
   }
 }
 check("no two cards overlap", !overlap);
+
+// Dense ports: a blocker with 29 dependents and a ticket blocked by 30 tickets.
+// Cards grow to hold every port inside their padding, and wires never leave the card.
+{
+  const fanGraph: MapGraph = {
+    id: "gh:1",
+    title: "Dense ports",
+    warnings: [],
+    tickets: [
+      ticket(1, "Map", { type: "map" }),
+      ticket(2, "Hub"),
+      ...Array.from({ length: 29 }, (_, index) =>
+        ticket(3 + index, index % 3 === 0 ? "A deliberately long title that wraps onto several lines in the card" : `Dependent ${index + 1}`, {
+          blockedBy: ["gh:2"],
+        }),
+      ),
+      ticket(32, "Receiver", {
+        blockedBy: Array.from({ length: 30 }, (_, index) => `gh:${33 + index}`),
+      }),
+      ...Array.from({ length: 30 }, (_, index) => ticket(33 + index, index % 4 === 0 ? "Mixed tall title that wraps over more than one line of a card" : `Blocker ${index + 1}`)),
+    ],
+  };
+  const fan = layoutMap(fanGraph);
+  let portsInside = true;
+  let spacingOk = true;
+  const startsByNode = new Map<string, number[]>();
+  const endsByNode = new Map<string, number[]>();
+  for (const edge of fan.edges) {
+    const from = fan.byId.get(edge.from)!;
+    const to = fan.byId.get(edge.to)!;
+    if (edge.start.x !== from.x + from.w || edge.end.x !== to.x) portsInside = false;
+    if (edge.start.y < from.y + PAD_Y - 0.01 || edge.start.y > from.y + from.h - PAD_Y + 0.01) portsInside = false;
+    if (edge.end.y < to.y + PAD_Y - 0.01 || edge.end.y > to.y + to.h - PAD_Y + 0.01) portsInside = false;
+    startsByNode.set(edge.from, [...(startsByNode.get(edge.from) ?? []), edge.start.y]);
+    endsByNode.set(edge.to, [...(endsByNode.get(edge.to) ?? []), edge.end.y]);
+  }
+  for (const ys of [...startsByNode.values(), ...endsByNode.values()]) {
+    const sorted = [...ys].sort((a, b) => a - b);
+    for (let index = 1; index < sorted.length; index++) {
+      if (sorted[index]! - sorted[index - 1]! < 8 - 0.01) spacingOk = false;
+    }
+  }
+  let fanOverlap = false;
+  for (let i = 0; i < fan.nodes.length; i++) {
+    for (let j = i + 1; j < fan.nodes.length; j++) {
+      const a = fan.nodes[i]!;
+      const b = fan.nodes[j]!;
+      if (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y) fanOverlap = true;
+    }
+  }
+  const hub = fan.byId.get("gh:2")!;
+  const receiver = fan.byId.get("gh:32")!;
+  check("a 29-dependent fan and a 30-blocker ticket lay out every wire port", fan.edges.length === 59);
+  check("every dense wire port stays inside its card padding", portsInside);
+  check("dense ports keep a readable minimum spacing", spacingOk);
+  check("dense fan and blocker cards grow vertically for their ports", hub.h > CARD_MIN_H && receiver.h > CARD_MIN_H);
+  check("dense fan cards do not overlap", !fanOverlap);
+}
+
+// CJK and emoji titles in a layout: wrapped lines and card height come from the same measurement.
+{
+  const cjkGraph: MapGraph = {
+    id: "gh:1",
+    title: "CJK",
+    warnings: [],
+    tickets: [ticket(1, "Map", { type: "map" }), ticket(2, "地图地图地图地图地图地图地图地图地图地图地图地图地图地图地图地图")],
+  };
+  const cjkLayout = layoutMap(cjkGraph);
+  const cjkNode = cjkLayout.byId.get("gh:2")!;
+  check("a CJK card renders its wrapped lines and matching height", cjkNode.lines.join("") === cjkGraph.tickets[1]!.title && cjkNode.lines.length >= 2 && cjkNode.h === cardHeight(cjkNode.lines));
+
+  const emojiTitle = `${emoji}${emoji}${emoji} ${emoji}${emoji}${emoji} ${emoji}${emoji}${emoji} ${emoji}${emoji}${emoji}`;
+  const emojiGraph: MapGraph = {
+    id: "gh:1",
+    title: "Emoji",
+    warnings: [],
+    tickets: [ticket(1, "Map", { type: "map" }), ticket(2, emojiTitle)],
+  };
+  const emojiLayout = layoutMap(emojiGraph);
+  const emojiNode = emojiLayout.byId.get("gh:2")!;
+  check(
+    "an emoji title in a layout keeps whole glyphs on every wrapped line",
+    emojiNode.lines.join(" ") === emojiTitle && emojiNode.lines.every((line) => line.length > 0 && !loneSurrogate.test(line)) && emojiNode.h === cardHeight(emojiNode.lines),
+  );
+}
 
 // Bounds contain every card and wire with padding.
 const inside = (x: number, y: number) =>
@@ -185,12 +300,99 @@ for (const edge of layout.edges) {
 }
 check("edge paths and arrowheads are finite and aimed at the target", pathsValid);
 
+// Edge labels at a dense fan-out stay readable instead of stacking on one another.
+{
+  const labelGraph: MapGraph = {
+    id: "gh:1",
+    title: "Labels",
+    warnings: [],
+    tickets: [
+      ticket(1, "Map", { type: "map" }),
+      ticket(2, "Selected hub"),
+      ...Array.from({ length: 8 }, (_, index) => ticket(3 + index, `Dependent ${index + 1}`, { blockedBy: ["gh:2"] })),
+    ],
+  };
+  const labelLayout = layoutMap(labelGraph);
+  const edges = labelLayout.edges as Array<(typeof labelLayout.edges)[number] & { labelVisible?: boolean; labelRect?: { x: number; y: number; w: number; h: number } }>;
+  const visible = edges.filter((edge) => edge.labelVisible === true && edge.labelRect !== undefined);
+  let labelOverlap = false;
+  for (let i = 0; i < visible.length; i++) {
+    for (let j = i + 1; j < visible.length; j++) {
+      const a = visible[i]!.labelRect!;
+      const b = visible[j]!.labelRect!;
+      if (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y) labelOverlap = true;
+    }
+  }
+  check("a dense fan has placed edge labels", visible.length >= 4 && edges.every((edge) => typeof edge.labelVisible === "boolean"));
+  check("dense hot edge labels never overlap", !labelOverlap);
+  check(
+    "visible edge labels stay inside the map bounds",
+    visible.every((edge) => {
+      const rect = edge.labelRect!;
+      return rect.x >= labelLayout.bounds.minX && rect.x + rect.w <= labelLayout.bounds.maxX && rect.y >= labelLayout.bounds.minY && rect.y + rect.h <= labelLayout.bounds.maxY;
+    }),
+  );
+  const again = layoutMap(labelGraph);
+  check(
+    "edge label positions are stable between renders",
+    again.edges.every((edge, index) => edge.labelAt.x === labelLayout.edges[index]!.labelAt.x && edge.labelAt.y === labelLayout.edges[index]!.labelAt.y),
+  );
+
+  const burstGraph: MapGraph = {
+    ...labelGraph,
+    tickets: [ticket(1, "Map", { type: "map" }), ticket(2, "Hub"), ...Array.from({ length: 30 }, (_, index) => ticket(3 + index, `Leaf ${index}`, { blockedBy: ["gh:2"] }))],
+  };
+  const burst = layoutMap(burstGraph);
+  const burstVisible = burst.edges.filter((edge) => edge.labelVisible);
+  let burstOverlap = false;
+  for (let i = 0; i < burstVisible.length; i++) {
+    for (let j = i + 1; j < burstVisible.length; j++) {
+      const a = burstVisible[i]!.labelRect!;
+      const b = burstVisible[j]!.labelRect!;
+      if (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y) burstOverlap = true;
+    }
+  }
+  check(
+    "labels that cannot fit on free rows are dropped instead of overlapping",
+    burstVisible.length > 0 && burstVisible.length < burst.edges.length && !burstOverlap && burstVisible.every((edge) => edge.labelRect !== undefined),
+  );
+}
+
 // Hit testing and keyboard navigation use the same geometry.
 {
   const node = layout.byId.get("gh:4")!;
   check("ticketAt hits a card", ticketAt(layout, { x: node.x + 5, y: node.y + 5 })?.id === "gh:4");
   check("ticketAt misses empty space", ticketAt(layout, { x: layout.bounds.maxX - 2, y: layout.bounds.maxY - 2 }) === undefined);
   check("defaultSelection starts on a ready ticket", layout.frontier.has(defaultSelection(layout) ?? ""));
+}
+
+// View-space hit testing: full cards at box zoom and compact chips below 72%.
+{
+  const node = layout.byId.get("gh:4")!;
+  const boxCam = { x: 100, y: 80, zoom: 1 };
+  const box = boxRect(node, boxCam);
+  check("a box-level hit selects the card under the point", hitTicket(layout, boxCam, { x: box.x + 5, y: box.y + 5 })?.id === "gh:4");
+
+  const markCam = { x: 100, y: 80, zoom: MARK_ZOOM - 0.12 };
+  const chip = markRect(node, markCam);
+  check("a compact chip hit selects its ticket", hitTicket(layout, markCam, { x: chip.x + chip.w / 2, y: chip.y + chip.h / 2 })?.id === "gh:4");
+  const footprint = boxRect(node, markCam);
+  const oldCardSpace = { x: footprint.x + 2, y: footprint.y + 2 };
+  check(
+    "the old full-card footprint outside the chip selects nothing",
+    !(oldCardSpace.x >= chip.x && oldCardSpace.x <= chip.x + chip.w && oldCardSpace.y >= chip.y && oldCardSpace.y <= chip.y + chip.h) &&
+      hitTicket(layout, markCam, oldCardSpace) === undefined,
+  );
+  check(
+    "empty space around a compact chip selects nothing",
+    hitTicket(layout, markCam, { x: chip.x - 4, y: chip.y + chip.h / 2 }) === undefined &&
+      hitTicket(layout, markCam, { x: chip.x + chip.w + 4, y: chip.y + chip.h / 2 }) === undefined &&
+      hitTicket(layout, markCam, { x: chip.x + chip.w / 2, y: chip.y - 4 }) === undefined &&
+      hitTicket(layout, markCam, { x: chip.x + chip.w / 2, y: chip.y + chip.h + 4 }) === undefined,
+  );
+  const thresholdCam = { x: 100, y: 80, zoom: MARK_ZOOM };
+  const thresholdBox = boxRect(node, thresholdCam);
+  check("at 72% zoom the full card is the hit target", hitTicket(layout, thresholdCam, { x: thresholdBox.x + 2, y: thresholdBox.y + 2 })?.id === "gh:4");
 }
 
 // Frontier cycling wraps in both directions.
@@ -235,13 +437,21 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
   check("a dense map routes every jump through a clear row", denseLayout.edges.some((e) => e.jump) && denseClear);
 }
 
-// Navigation moves along the geometry in each direction.
+// Navigation moves along the geometry in each direction, with exact expected ids.
 {
-  const from = layout.byId.get("gh:4")!;
-  const horizontal = stepTicket(layout, from.id, "right");
-  check("arrow navigation leaves a ticket with blockers", horizontal === undefined || horizontal !== from.id);
-  const withBlockers = stepTicket(layout, "gh:6", "left");
-  check("arrow left moves toward blockers", withBlockers !== undefined);
+  check("arrow right from gh:1 selects gh:2", stepTicket(layout, "gh:1", "right") === "gh:2");
+  check("arrow left from gh:2 selects gh:1", stepTicket(layout, "gh:2", "left") === "gh:1");
+  check("arrow down from gh:2 selects gh:4", stepTicket(layout, "gh:2", "down") === "gh:4");
+  check("arrow down from gh:4 selects gh:8", stepTicket(layout, "gh:4", "down") === "gh:8");
+  check("arrow up from gh:4 selects gh:5", stepTicket(layout, "gh:4", "up") === "gh:5");
+  check("arrow left from gh:9 selects gh:4", stepTicket(layout, "gh:9", "left") === "gh:4");
+  check("arrow right from gh:9 selects gh:7", stepTicket(layout, "gh:9", "right") === "gh:7");
+  check("arrow up from gh:9 selects gh:6", stepTicket(layout, "gh:9", "up") === "gh:6");
+  check("arrow down from gh:9 selects gh:8", stepTicket(layout, "gh:9", "down") === "gh:8");
+  check("arrow left outside the map edge returns undefined", stepTicket(layout, "gh:1", "left") === undefined);
+  check("arrow right outside the map edge returns undefined", stepTicket(layout, "gh:7", "right") === undefined);
+  check("arrow up outside the map edge returns undefined", stepTicket(layout, "gh:5", "up") === undefined);
+  check("arrow down outside the map edge returns undefined", stepTicket(layout, "gh:8", "down") === undefined);
 }
 
 // Camera: inverse transforms, anchored zoom, fit, clamp and pan.
@@ -294,6 +504,52 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
   check("panCamera returns a finite clamped camera", Number.isFinite(panned.x) && Number.isFinite(panned.y));
   const degenerate = clampCamera({ x: 12, y: 34, zoom: 1 }, layout.bounds, { width: 0, height: 0 });
   check("clampCamera survives a zero-sized viewport", Number.isFinite(degenerate.x) && Number.isFinite(degenerate.y));
+
+  // Reveal moves the camera only as far as needed, never changing zoom.
+  const revealViewport: Viewport = { width: 900, height: 600 };
+  const revealBounds = { minX: -500, minY: -500, maxX: 1500, maxY: 1500, width: 2000, height: 2000 };
+  const revealStart = { x: 0, y: 0, zoom: 1 };
+  const visibleCard = { x: 400, y: 300, w: 100, h: 60 };
+  const stayed = revealCamera(revealStart, visibleCard, revealBounds, revealViewport);
+  check("reveal leaves an already visible card and camera untouched", stayed.x === revealStart.x && stayed.y === revealStart.y && stayed.zoom === revealStart.zoom);
+
+  const leftCard = { x: -200, y: 300, w: 100, h: 60 };
+  const leftReveal = revealCamera(revealStart, leftCard, revealBounds, revealViewport);
+  const leftTopLeft = worldToView(leftReveal, { x: leftCard.x, y: leftCard.y });
+  check(
+    "reveal brings a card left of the stage to the margin with no zoom change",
+    Math.abs(leftTopLeft.x - FIT_MARGIN) < 1e-6 && leftReveal.y === revealStart.y && leftReveal.zoom === revealStart.zoom,
+  );
+
+  const rightCard = { x: 1000, y: 300, w: 100, h: 60 };
+  const rightReveal = revealCamera(revealStart, rightCard, revealBounds, revealViewport);
+  const rightEdge = worldToView(rightReveal, { x: rightCard.x + rightCard.w, y: rightCard.y });
+  check(
+    "reveal brings a card right of the stage to the margin with no zoom change",
+    Math.abs(rightEdge.x - (revealViewport.width - FIT_MARGIN)) < 1e-6 && rightReveal.y === revealStart.y && rightReveal.zoom === revealStart.zoom,
+  );
+
+  const aboveCard = { x: 400, y: -200, w: 100, h: 60 };
+  const aboveReveal = revealCamera(revealStart, aboveCard, revealBounds, revealViewport);
+  const aboveTop = worldToView(aboveReveal, { x: aboveCard.x, y: aboveCard.y });
+  check(
+    "reveal brings a card above the stage to the margin with no zoom change",
+    Math.abs(aboveTop.y - FIT_MARGIN) < 1e-6 && aboveReveal.x === revealStart.x && aboveReveal.zoom === revealStart.zoom,
+  );
+
+  const belowCard = { x: 400, y: 1400, w: 100, h: 60 };
+  const belowReveal = revealCamera(revealStart, belowCard, revealBounds, revealViewport);
+  const belowBottom = worldToView(belowReveal, { x: belowCard.x, y: belowCard.y + belowCard.h });
+  check(
+    "reveal brings a card below the stage to the margin with no zoom change",
+    Math.abs(belowBottom.y - (revealViewport.height - FIT_MARGIN)) < 1e-6 && belowReveal.x === revealStart.x && belowReveal.zoom === revealStart.zoom,
+  );
+
+  const smallBounds = { minX: 0, minY: 0, maxX: 300, maxY: 200, width: 300, height: 200 };
+  const smallCard = { x: 50, y: 50, w: 100, h: 60 };
+  const smallView = { x: 300, y: 200, zoom: 1 };
+  const smallStayed = revealCamera(smallView, smallCard, smallBounds, revealViewport);
+  check("reveal leaves a map smaller than the stage where it is", smallStayed.x === smallView.x && smallStayed.y === smallView.y && smallStayed.zoom === smallView.zoom);
 }
 
 // State transitions: selection and last map survive refreshes, errors keep the old map.

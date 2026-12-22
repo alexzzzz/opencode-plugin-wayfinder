@@ -126,6 +126,35 @@ export function panCamera(camera: Camera, dx: number, dy: number, bounds: MapBou
 }
 
 /**
+ * Returns the smallest camera translation that brings a card inside the stage margin,
+ * without changing zoom. A card already inside the margin leaves the camera untouched.
+ */
+export function revealCamera(
+  camera: Camera,
+  rect: Pick<Rect, "x" | "y" | "w" | "h">,
+  bounds: MapBounds,
+  viewport: Viewport,
+  margin = FIT_MARGIN,
+): Camera {
+  const zoom = camera.zoom;
+  const left = rect.x * zoom + camera.x;
+  const right = (rect.x + rect.w) * zoom + camera.x;
+  const top = rect.y * zoom + camera.y;
+  const bottom = (rect.y + rect.h) * zoom + camera.y;
+  const horizontal = Math.min(margin, Math.max(0, viewport.width) / 4);
+  const vertical = Math.min(margin, Math.max(0, viewport.height) / 4);
+
+  let dx = 0;
+  let dy = 0;
+  if (left < horizontal) dx = horizontal - left;
+  else if (right > viewport.width - horizontal) dx = viewport.width - horizontal - right;
+  if (top < vertical) dy = vertical - top;
+  else if (bottom > viewport.height - vertical) dy = viewport.height - vertical - bottom;
+  if (dx === 0 && dy === 0) return camera;
+  return clampCamera({ x: camera.x + dx, y: camera.y + dy, zoom }, bounds, viewport, margin);
+}
+
+/**
  * The camera a map opens on: the whole map when it fits at a readable scale, otherwise
  * 1x centred on the opening selection so its title is legible from the first frame.
  */
