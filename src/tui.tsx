@@ -14,26 +14,25 @@ import { join } from "node:path";
 import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { REFRESH_MS } from "../gui/core/refresh.ts";
-import { frontierOf, type Ticket } from "./layout.ts";
-import { NO_PAN, beginGrab, dragTo, type Grab, type Pan } from "./pan.ts";
+import { createPanelControllers, type PanelController } from "./controller.ts";
+import { frontierOf } from "./layout.ts";
+import { beginGrab, dragTo, type Grab } from "./pan.ts";
 import { DRAG_CELLS, pressAt, resolveClick, type Click, type Press } from "./click.ts";
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
-import { nextSnapshot, openPanelSelection, type Snapshot } from "./panel.ts";
 import {
   canReuse,
   inLegend,
   paintMap,
   viewOptions,
-  type CachedPainting,
   type Painting,
   type ResolvedView,
   type ViewOptions,
 } from "./render.ts";
-import { step, type Direction } from "./nav.ts";
+import type { Direction } from "./nav.ts";
 import { paintCells } from "./paint.ts";
 import { loadGithubMap } from "./source/github.ts";
-import { DEFAULT_ZOOM, stepZoom } from "./zoom.ts";
+import { stepZoom } from "./zoom.ts";
 import { compensation, zoomAt } from "./view.ts";
 import { Frame, type Role } from "./grid.ts";
 
@@ -64,16 +63,11 @@ interface Cell {
   bg: RGBA;
 }
 
-const [snapshot, setSnapshot] = createRoot(() => createSignal<Snapshot>({}));
-const [selected, setSelected] = createRoot(() => createSignal<string | undefined>(undefined));
-const [pan, setPan] = createRoot(() => createSignal<Pan>(NO_PAN));
-const [zoom, setZoom] = createRoot(() => createSignal<number>(DEFAULT_ZOOM));
 /** Terminal rows, read once the renderer has measured itself and again on every resize. */
 const [terminalHeight, setTerminalHeight] = createRoot(() => createSignal(0));
 
 let context: Plugin.Context | undefined;
 let panelInput: PanelInput | undefined;
-let inflight: Promise<void> | undefined;
 let repaint: (() => void) | undefined;
 let detachKeys: (() => void) | undefined;
 let timerStarted = false;
@@ -82,18 +76,13 @@ let drag: Grab | undefined;
 let press: Press | undefined;
 /** The previous click, for the double-click that opens a ticket. */
 let lastClick: Click | undefined;
-/**
- * True once the human picked a block or cleared the map. A refresh seeds the frontier only
- * while nobody has decided: otherwise the next refresh would undo a click that stepped off
- * the map, and the block would light up again half a minute later.
- */
-let picked = false;
-/**
- * The panel rectangle from the last paint, with the painting it painted and the tickets it
- * drew: the wheel needs it to find the pointer's cell, and every read of the map's geometry
- * comes from the same painting the eye saw.
- */
-let painted: (CachedPainting & { x: number; y: number }) | undefined;
+/** The controller for the panel currently on screen. */
+let active: PanelController | undefined;
+
+const controllers = createPanelControllers({
+  load: async (directory) => (await loadGithubMap(directory)).graph,
+  onChange: () => repaint?.(),
+});
 
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
@@ -117,52 +106,15 @@ function debug(line: string) {
   }
 }
 
-async function refresh(): Promise<void> {
-  if (inflight) return inflight;
-  inflight = (async () => {
-    try {
-      const { graph } = await loadGithubMap(cwd());
-      setSnapshot((previous) => nextSnapshot(previous, { graph }));
-      // The map opens on the frontier, and a refresh keeps a choice the human made. A map
-      // the human cleared stays clear, and a choice whose ticket is gone is no choice.
-      const chosen = selected();
-      const exists = chosen !== undefined && graph.tickets.some((ticket) => ticket.id === chosen);
-      if (chosen !== undefined && !exists) {
-        picked = false;
-        setSelected(openPanelSelection(graph.tickets));
-      } else if (!picked) {
-        setSelected(openPanelSelection(graph.tickets));
-      }
-    } catch (cause) {
-      const error = cause instanceof Error ? cause.message : String(cause);
-      setSnapshot((previous) => nextSnapshot(previous, { error }));
-    } finally {
-      inflight = undefined;
-      repaint?.();
-    }
-  })();
-  return inflight;
-}
-
-function tickets(): Ticket[] {
-  return snapshot().graph?.tickets ?? [];
-}
-
-function currentId(): string | undefined {
-  const id = selected();
-  if (id && tickets().some((ticket) => ticket.id === id)) return id;
-  return [...frontierOf(tickets())][0];
-}
-
 /**
  * The view options for the cells on screen. The panel rectangle comes from the last paint
- * and the offsets from the live signals, so a cell means the same thing after a pan or a
+ * and the offsets from the controller, so a cell means the same thing after a pan or a
  * zoom, whether a click or an arrow key asks.
  */
-function mapOptions(): ResolvedView | undefined {
-  const state = snapshot();
+function mapOptions(controller: PanelController): ResolvedView | undefined {
+  const state = controller.snapshot();
   const graph = state.graph;
-  const size = painted?.painting.options;
+  const size = controller.painted()?.painting.options;
   if (!graph || !size) return undefined;
   // Nothing selected is an empty id: the map paints no frame in the accent and the view
   // reads it as "centre the map", which is exactly what the panel shows.
@@ -170,10 +122,10 @@ function mapOptions(): ResolvedView | undefined {
     width: size.width,
     height: size.height,
     title: graph.title,
-    selected: selected() ?? "",
-    panX: pan().x,
-    panY: pan().y,
-    zoom: zoom(),
+    selected: controller.selected() ?? "",
+    panX: controller.pan().x,
+    panY: controller.pan().y,
+    zoom: controller.zoom(),
     error: state.error ?? "",
     warnings: graph.warnings,
   });
@@ -185,47 +137,44 @@ function mapOptions(): ResolvedView | undefined {
  * tickets are the ones the painting drew, so a refresh costs one layout pass instead of a
  * picture naming blocks that no longer exist.
  */
-function paintingFor(options: ViewOptions): Painting {
-  const list = tickets();
-  if (painted && canReuse(painted, list, options)) return painted.painting;
+function paintingFor(controller: PanelController, options: ViewOptions): Painting {
+  const list = controller.tickets();
+  const cached = controller.painted();
+  if (cached && canReuse(cached, list, options)) return cached.painting;
   return paintMap(list, options);
 }
 
 /** The painting a screen point lands on, and the point in that painting's own cells. */
-function viewAt(point: { x: number; y: number }): { painting: Painting; x: number; y: number } | undefined {
-  const options = mapOptions();
-  if (!options || !painted) return undefined;
-  return { painting: paintingFor(options), x: point.x - painted.x, y: point.y - painted.y };
-}
-
-/** Arrow keys walk the map as it is drawn: the block that way, not the next id. */
-function move(painting: Painting, from: string | undefined, direction: Direction) {
-  const next = from ? step(painting.hits, from, direction) : undefined;
-  if (!next) return;
-  setSelected(next);
-  repaint?.();
+function viewAt(
+  controller: PanelController,
+  point: { x: number; y: number },
+): { painting: Painting; x: number; y: number } | undefined {
+  const options = mapOptions(controller);
+  const cached = controller.painted();
+  if (!options || !cached) return undefined;
+  return { painting: paintingFor(controller, options), x: point.x - cached.x, y: point.y - cached.y };
 }
 
 /** A press of an arrow key against the painting on screen. */
-function stepKey(direction: Direction) {
-  const options = mapOptions();
-  const from = selected() ?? currentId();
+function stepKey(controller: PanelController, direction: Direction) {
+  const options = mapOptions(controller);
+  const from = controller.selected() ?? controller.currentId();
   if (!options || !from) return;
-  move(paintingFor(options), from, direction);
+  controller.move(paintingFor(controller, options), from, direction);
 }
 
-function nextFrontier() {
-  const ids = [...frontierOf(tickets())];
+function nextFrontier(controller: PanelController) {
+  const ids = [...frontierOf(controller.tickets())];
   if (!ids.length) return;
   // With nothing selected the key starts the walk at the first ready ticket.
-  const anchor = selected();
+  const anchor = controller.selected();
   const index = anchor ? Math.max(-1, ids.indexOf(anchor)) : -1;
-  applySelection(ids[(index + 1) % ids.length]);
+  applySelection(controller, ids[(index + 1) % ids.length]);
 }
 
 /** Open a ticket the way `Enter` does: the browser for GitHub, nothing yet for local. */
-function openTicket(id: string | undefined) {
-  const ticket = tickets().find((entry) => entry.id === id);
+function openTicket(controller: PanelController, id: string | undefined) {
+  const ticket = controller.tickets().find((entry) => entry.id === id);
   if (!ticket?.url) return;
   const command =
     process.platform === "win32"
@@ -240,39 +189,40 @@ function openTicket(id: string | undefined) {
   }
 }
 
-function openSelected() {
+function openSelected(controller: PanelController) {
   // Nothing selected means nothing to open: `Enter` acts on what the frame shows bright.
-  openTicket(selected());
+  openTicket(controller, controller.selected());
 }
 
 /**
  * Select a ticket, or none, without moving the map under the pointer. A map wider than the
- * panel is laid out centred on the selection, so a plain `setSelected` would scroll the
+ * panel is laid out centred on the selection, so a plain selection would scroll the
  * block the user just clicked away from the cursor, and the second click of a double click
  * would land on something else. Clearing does the same: the map stays where the eye left
  * it instead of jumping to a corner.
  */
-function applySelection(id: string | undefined) {
-  const options = mapOptions();
-  const before = selected();
-  const showing = options ? paintingFor(options) : undefined;
-  picked = true;
-  setSelected(id);
+function applySelection(controller: PanelController, id: string | undefined) {
+  const options = mapOptions(controller);
+  const before = controller.selected();
+  const showing = options ? paintingFor(controller, options) : undefined;
+  controller.select(id);
   if (showing) {
     // Any block tells how far the layout moved; the one that was selected is the one the
     // eye is on, so it is the one that has to stay put.
-    const target = paintingFor(viewOptions({ ...showing.options, selected: id ?? "" }));
+    const target = paintingFor(controller, viewOptions({ ...showing.options, selected: id ?? "" }));
     const next = compensation(showing, target, id ?? before);
-    if (next) setPan(next);
+    if (next) controller.setPan(next);
   }
   repaint?.();
 }
 
 function closePanel() {
   panelInput = undefined;
-  painted = undefined;
   cancelWheel();
   wheelState = undefined;
+  const controller = active;
+  active = undefined;
+  if (controller) controllers.close(controller.panel);
   context?.ui.panel.close();
   repaint?.();
 }
@@ -295,30 +245,34 @@ function cancelWheel() {
   wheelTimer = undefined;
 }
 
-function onWheel(event: {
-  x: number;
-  y: number;
-  stopPropagation?: () => void;
-  scroll?: { direction: ScrollDirection; delta: number };
-}) {
+function onWheel(
+  controller: PanelController,
+  event: {
+    x: number;
+    y: number;
+    stopPropagation?: () => void;
+    scroll?: { direction: ScrollDirection; delta: number };
+  },
+) {
   const direction = event.scroll?.direction as ScrollDirection | undefined;
   if (!direction) return;
   // The host reports every notch as delta 1; the wheel direction is the signal.
   event.stopPropagation?.();
   debug(`scroll ${direction} at ${event.x},${event.y}`);
-  const here = viewAt({ x: event.x, y: event.y });
+  const here = viewAt(controller, { x: event.x, y: event.y });
   if (here && inLegend(here.painting, here.x, here.y)) return;
   const result = readScroll(wheelState, { x: event.x, y: event.y, direction }, Date.now());
   wheelState = result.state;
   cancelWheel();
   if (result.pan) {
     const pan = result.pan;
-    setPan((offset) => ({ x: offset.x + pan.x, y: offset.y + pan.y }));
+    const offset = controller.pan();
+    controller.setPan({ x: offset.x + pan.x, y: offset.y + pan.y });
     repaint?.();
     return;
   }
   if (result.zoom !== undefined) {
-    wheelAt({ x: event.x, y: event.y }, result.zoom);
+    wheelAt(controller, { x: event.x, y: event.y }, result.zoom);
     return;
   }
   if (result.later !== undefined) {
@@ -327,7 +281,7 @@ function onWheel(event: {
     wheelTimer = setTimeout(() => {
       wheelTimer = undefined;
       wheelState = undefined;
-      wheelAt(at, notch);
+      wheelAt(controller, at, notch);
     }, GESTURE_MS);
     (wheelTimer as { unref?: () => void }).unref?.();
   }
@@ -345,20 +299,20 @@ function zoomView(painting: Painting, steps: number): ViewOptions | undefined {
 }
 
 /** A wheel notch or a finger's pan at a screen point: the painting decides, the panel stores. */
-function wheelAt(point: { x: number; y: number }, steps: number) {
-  const view = viewAt(point);
+function wheelAt(controller: PanelController, point: { x: number; y: number }, steps: number) {
+  const view = viewAt(controller, point);
   if (view && inLegend(view.painting, view.x, view.y)) return;
   if (!view) {
     // No picture yet: the zoom still moves, so the first frame opens at the new level.
-    setZoom(stepZoom(zoom(), steps));
+    controller.setZoom(stepZoom(controller.zoom(), steps));
     repaint?.();
     return;
   }
   const target = zoomView(view.painting, steps);
   if (!target) return;
-  const next = zoomAt(view.painting, paintingFor(target), view);
-  setZoom(next.zoom);
-  setPan(next.pan);
+  const next = zoomAt(view.painting, paintingFor(controller, target), view);
+  controller.setZoom(next.zoom);
+  controller.setPan(next.pan);
   repaint?.();
 }
 
@@ -367,6 +321,8 @@ const MAP_KEYS = new Set(["up", "left", "down", "right", "tab", "return", "enter
 
 function handleKey(event: KeyEvent) {
   if (!panelInput) return;
+  const controller = active;
+  if (!controller) return;
   const name = String((event as { name?: string }).name ?? "");
   if (!MAP_KEYS.has(name)) return;
   // The map owns the keys it uses while it is open. Without this the host also reads an
@@ -383,17 +339,17 @@ function handleKey(event: KeyEvent) {
     case "left":
     case "down":
     case "right":
-      stepKey(name);
+      stepKey(controller, name);
       return;
     case "tab":
-      nextFrontier();
+      nextFrontier(controller);
       return;
     case "return":
     case "enter":
-      openSelected();
+      openSelected(controller);
       return;
     case "r":
-      void refresh();
+      void controller.refresh();
       return;
     case "q":
     case "escape":
@@ -404,7 +360,11 @@ function handleKey(event: KeyEvent) {
   }
 }
 
-function buildFrame(width: number, height: number): { cells: Cell[][]; painting?: Painting } {
+function buildFrame(
+  width: number,
+  height: number,
+  controller: PanelController,
+): { cells: Cell[][]; painting?: Painting } {
   const theme = context!.theme;
   const color = palette(theme);
   const toCells = (chars: readonly (readonly string[])[], roles: readonly (readonly Role[])[]): Cell[][] =>
@@ -416,7 +376,7 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
       })),
     );
 
-  const state = snapshot();
+  const state = controller.snapshot();
   const graph = state.graph;
   if (!graph) {
     const frame = new Frame(width, height);
@@ -429,22 +389,28 @@ function buildFrame(width: number, height: number): { cells: Cell[][]; painting?
     width,
     height,
     title: graph.title,
-    selected: selected() ?? "",
-    panX: pan().x,
-    panY: pan().y,
-    zoom: zoom(),
+    selected: controller.selected() ?? "",
+    panX: controller.pan().x,
+    panY: controller.pan().y,
+    zoom: controller.zoom(),
     error: state.error ?? "",
     warnings: graph.warnings,
   });
-  const painting = paintingFor(options);
+  const painting = paintingFor(controller, options);
   return { cells: toCells(painting.cells, painting.roles), painting };
 }
 
-function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }) {
+function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number; controller: PanelController }) {
+  const controller = props.controller;
   panelInput = props.input;
+  active = controller;
   // The map takes the keyboard as it opens, not only when the mouse lands on it: a
   // panel that starts unfocused sends its first keystroke to the composer.
-  onMount(() => props.input.focus());
+  onMount(() => {
+    props.input.focus();
+    const state = controller.snapshot();
+    if (!state.graph && state.error === undefined && !controller.inFlight()) void controller.refresh();
+  });
 
   // Panning is a grab: the drag start stores the offset, and every move adds the
   // distance travelled. The handlers sit on the spacer lines too, because a hit
@@ -461,7 +427,7 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       debug(`down ${event.x},${event.y} button=${event.button ?? "none"}`);
       props.input.focus();
       const left = event.button === undefined || event.button === 0;
-      const view = viewAt(event);
+      const view = viewAt(controller, event);
       // The legend card is chrome: a press on it starts no pan, selects nothing, opens
       // nothing and clears nothing.
       if (view && inLegend(view.painting, view.x, view.y)) {
@@ -469,7 +435,7 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
         press = left ? { ...pressAt(view.painting, view.x, view.y), x: event.x, y: event.y } : undefined;
         return;
       }
-      drag = beginGrab(pan(), event.x, event.y);
+      drag = beginGrab(controller.pan(), event.x, event.y);
       press = left && view ? { ...pressAt(view.painting, view.x, view.y), x: event.x, y: event.y } : undefined;
     },
     onMouseDrag: (event: { x: number; y: number }) => {
@@ -483,7 +449,7 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       if (Math.abs(event.x - drag.x) > DRAG_CELLS || Math.abs(event.y - drag.y) > DRAG_CELLS) {
         lastClick = undefined;
       }
-      setPan(dragTo(drag, event.x, event.y));
+      controller.setPan(dragTo(drag, event.x, event.y));
       repaint?.();
     },
     onMouseUp: () => {
@@ -493,11 +459,11 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       press = undefined;
       const result = resolveClick(click, lastClick, Date.now());
       lastClick = result.last;
-      if (result.clear) applySelection(undefined);
-      if (result.select) applySelection(result.select);
-      if (result.open) openTicket(result.open);
+      if (result.clear) applySelection(controller, undefined);
+      if (result.select) applySelection(controller, result.select);
+      if (result.open) openTicket(controller, result.open);
     },
-    onMouseScroll: onWheel,
+    onMouseScroll: (event: Parameters<typeof onWheel>[1]) => onWheel(controller, event),
   };
 
   return (
@@ -509,11 +475,11 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number }
       {...mouse}
       renderAfter={function (this: Paintable, buffer: OptimizedBuffer) {
         if (this.width <= 0 || this.height <= 0) return;
-        const { cells, painting } = buildFrame(this.width, this.height);
+        const { cells, painting } = buildFrame(this.width, this.height, controller);
         // The panel keeps the painting it just drew, with the cell it started at: every
         // later click, key and notch reads this one instead of laying the map out again.
-        const list = snapshot().graph?.tickets;
-        if (painting && list) painted = { painting, tickets: list, x: this.screenX, y: this.screenY };
+        const list = controller.snapshot().graph?.tickets;
+        if (painting && list) controller.setPainted({ painting, tickets: list, x: this.screenX, y: this.screenY });
         paintCells(
           cells,
           { drawText: (text, x, y, fg, bg) => buffer.drawText(text, x, y, fg, bg) },
@@ -566,7 +532,7 @@ export default {
     if (!timerStarted) {
       timerStarted = true;
       const timer = setInterval(() => {
-        if (panelInput) void refresh();
+        if (panelInput && active) void active.refresh();
       }, REFRESH_MS);
       (timer as { unref?: () => void }).unref?.();
     }
@@ -574,12 +540,16 @@ export default {
     const panel = ctx.ui.slot({
       append: "session.panel",
       render: (input) => {
+        if (input.name !== NAME) return null;
         // Fullscreen gets the whole view; the two rows left alone are the host's own
         // chrome, which stays outside the panel whatever the presentation. A panel
         // keeps the height it has always had, because it shares the view with the chat.
         const rows = Math.max(12, (terminalHeight() || 32) - 2);
         const height = input.presentation === "fullscreen" ? rows : Math.min(30, rows);
-        return input.name === NAME ? <Panel input={input} ctx={ctx} height={height} /> : null;
+        // Each session's panel keeps its own map and selection; a directory change on the
+        // same session resets that controller and discards any load still in flight.
+        const controller = controllers.get(cwd(), input.sessionID);
+        return <Panel input={input} ctx={ctx} height={height} controller={controller} />;
       },
     });
 
@@ -597,20 +567,21 @@ export default {
               palette: true,
               slash: { name: "wayfinder" },
               run: () => {
-                setPan(NO_PAN);
-                setZoom(DEFAULT_ZOOM);
-                // A map that opens starts on the frontier: the selection a previous visit
-                // left, or cleared, is not a decision about this one, so the signal is
-                // cleared before the refresh seeds the new frontier.
-                picked = false;
-                setSelected(undefined);
                 cancelWheel();
                 wheelState = undefined;
                 const opened = ctx.ui.panel.open(NAME, { presentation: "fullscreen" });
                 if (!opened) {
                   ctx.ui.toast.show({ variant: "info", message: "Open a session first: the map lives in a session panel" });
+                  return;
                 }
-                void refresh();
+                const sessionID = ctx.ui.panel.current()?.sessionID ?? "";
+                const controller = controllers.get(cwd(), sessionID);
+                active = controller;
+                // A map that opens starts on the frontier: the selection a previous visit
+                // left, or cleared, is not a decision about this one, so the controller is
+                // cleared before the refresh seeds the new frontier.
+                controller.open();
+                void controller.refresh();
                 repaint?.();
               },
             },
@@ -626,6 +597,9 @@ export default {
       renderer.off?.("resize", syncHeight);
       detachKeys?.();
       detachKeys = undefined;
+      const controller = active;
+      active = undefined;
+      if (controller) controllers.close(controller.panel);
       context = undefined;
       panelInput = undefined;
     };
