@@ -11,14 +11,11 @@ import { FIT_MARGIN, clampCamera, fitCamera, initialCamera, panCamera, revealCam
 import { defaultSelection, nextFrontier, stepTicket } from "./core/map-layout.ts";
 import type { Direction } from "./core/nav.ts";
 import { hitTicket } from "./core/view.ts";
+import { createPanelStore, directoryKey, type StoreContext } from "./lifecycle.ts";
 import { renderPanel, ROOT_KEY, type PanelActions } from "./render.ts";
 import { createGithubSource } from "./source.ts";
 import {
-  applyError,
-  applyGraph,
-  beginLoad,
   clearSelection,
-  createState,
   needsRefresh,
   panelSizes,
   selectTicket,
@@ -52,8 +49,9 @@ const DIRECTIONS: Record<string, Direction> = {
   ArrowRight: "right",
 };
 
-function directoryKey(directory: string): string {
-  return directory.length > 3 ? directory.replace(/[\\/]+$/, "") : directory;
+/** Stable owner id for one open panel tab, matching `onFocus`, `render` and `onClose`. */
+function panelOwner(sessionId: string, instance?: string): string {
+  return `${sessionId}:${instance ?? ""}`;
 }
 
 function sameCamera(left: { x: number; y: number; zoom: number }, right: { x: number; y: number; zoom: number }): boolean {
@@ -71,56 +69,18 @@ export default plugin.defineWindow((ctx) => {
 
   const changed = ctx.CreateSignal();
   const source = createGithubSource(Process, App.Platform);
-  const states = new Map<string, MapState>();
-  const inflight = new Map<string, Promise<void>>();
-  const controllers = new Map<string, Controller>();
-  const openDirs = new Set<string>();
-
-  const getState = (directory: string): MapState => {
-    const key = directoryKey(directory);
-    let state = states.get(key);
-    if (!state) {
-      state = createState(directory);
-      states.set(key, state);
-    }
-    return state;
-  };
-
-  const setState = (directory: string, state: MapState) => {
-    states.set(directoryKey(directory), state);
-  };
-
-  const refresh = (directory: string): Promise<void> => {
-    const key = directoryKey(directory);
-    const running = inflight.get(key);
-    if (running) return running;
-    const before = getState(directory);
-    if (before.loading) return Promise.resolve();
-    setState(directory, beginLoad(before));
-    changed.Fire();
-    const work = (async () => {
-      try {
-        const graph = await source.load(before.directory);
-        const latest = getState(directory);
-        setState(directory, applyGraph(latest, graph));
-      } catch (cause) {
-        const latest = getState(directory);
-        setState(directory, applyError(latest, cause instanceof Error ? cause.message : String(cause)));
-      } finally {
-        inflight.delete(key);
-        changed.Fire();
-      }
-    })();
-    inflight.set(key, work);
-    return work;
-  };
+  const store = createPanelStore<Controller>({
+    load: (directory) => source.load(directory),
+    createController: (directory, storeCtx) => makeController(directory, storeCtx),
+    onChanged: () => changed.Fire(),
+  });
 
   /**
    * Keeps the cached viewport and camera in step with the panel size. Rendering is
    * synchronous, so this only mutates plain state and lets the caller fire the redraw.
    */
   const prepare = (directory: string, width: number, height: number): MapState => {
-    const current = getState(directory);
+    const current = store.ensureState(directory);
     const sizes = panelSizes(width, height, current);
     const viewport = sizes.stage;
     let state = current;
@@ -140,30 +100,22 @@ export default plugin.defineWindow((ctx) => {
     } else if (!sameViewport) {
       state = { ...state, viewport };
     }
-    setState(directory, state);
+    store.setState(directory, state, false);
     return state;
   };
 
-  const controllerFor = (directory: string): Controller => {
-    const key = directoryKey(directory);
-    const existing = controllers.get(key);
-    if (existing) return existing;
-
-    const update = (mutator: (state: MapState) => MapState, fire = true) => {
-      const next = mutator(getState(directory));
-      setState(directory, next);
-      if (fire) changed.Fire();
-      return next;
-    };
+  function makeController(directory: string, storeCtx: StoreContext): Controller {
+    const getState = () => storeCtx.state();
+    const update = (mutator: (state: MapState) => MapState, fire = true) => storeCtx.update(mutator, fire);
 
     const live = () => {
-      const state = getState(directory);
+      const state = getState();
       if (!state.layout || !state.camera || !state.viewport) return undefined;
       return { state, layout: state.layout, camera: state.camera, viewport: state.viewport };
     };
 
     const openTicket = (id: string) => {
-      const state = getState(directory);
+      const state = getState();
       const ticket = state.layout?.byId.get(id)?.ticket ?? state.graph?.tickets.find((entry) => entry.id === id);
       if (ticket?.url) System.OpenExternal(ticket.url);
     };
@@ -194,7 +146,7 @@ export default plugin.defineWindow((ctx) => {
     };
 
     const select = (id: string | undefined) => {
-      if (id && !getState(directory).layout?.byId.has(id)) return;
+      if (id && !getState().layout?.byId.has(id)) return;
       update((state) => (id ? selectTicket(state, id) : clearSelection(state)));
     };
 
@@ -216,7 +168,7 @@ export default plugin.defineWindow((ctx) => {
       if (!current) return;
       const hit = hitTicket(current.layout, current.camera, { x, y });
       const id = hit?.id;
-      if ((getState(directory).hovered ?? undefined) === id) return;
+      if ((getState().hovered ?? undefined) === id) return;
       update((state) => ({ ...state, hovered: id }));
     };
 
@@ -290,7 +242,7 @@ export default plugin.defineWindow((ctx) => {
 
     const hover = (entered: boolean) => {
       if (entered) return;
-      const state = getState(directory);
+      const state = getState();
       if (state.hovered === undefined) return;
       update((next) => ({ ...next, hovered: undefined }));
     };
@@ -326,7 +278,7 @@ export default plugin.defineWindow((ctx) => {
       const name = event.keyName ?? "";
       const current = live();
       if (name === "r") {
-        void refresh(directory);
+        void storeCtx.refresh();
         return;
       }
       if (!current) return;
@@ -377,9 +329,9 @@ export default plugin.defineWindow((ctx) => {
     };
 
     const actions: PanelActions = {
-      refresh: () => void refresh(directory),
+      refresh: () => void storeCtx.refresh(),
       openMap: () => {
-        const url = getState(directory).graph?.url;
+        const url = getState().graph?.url;
         if (url) System.OpenExternal(url);
       },
       zoom: (factor) => zoomAround(factor),
@@ -396,14 +348,13 @@ export default plugin.defineWindow((ctx) => {
     };
 
     const controller: Controller = { directory, actions };
-    controllers.set(key, controller);
     return controller;
-  };
+  }
 
-  const activate = (directory: string) => {
-    openDirs.add(directoryKey(directory));
-    const state = getState(directory);
-    if (needsRefresh(state)) void refresh(directory);
+  const activate = (directory: string, owner: string) => {
+    store.open(directory, owner);
+    const state = store.ensureState(directory);
+    if (needsRefresh(state)) void store.refresh(directory);
     task.defer(() => Layout.Focus(ROOT_KEY));
   };
 
@@ -423,10 +374,10 @@ export default plugin.defineWindow((ctx) => {
         return;
       }
       const directory = session.directory;
-      openDirs.add(directoryKey(directory));
+      store.open(directory, panelOwner(session.id));
       Layout.OpenPanel(PANEL_ID);
-      const state = getState(directory);
-      if (needsRefresh(state)) void refresh(directory);
+      const state = store.ensureState(directory);
+      if (needsRefresh(state)) void store.refresh(directory);
       task.defer(() => Layout.Focus(ROOT_KEY));
     },
   });
@@ -440,13 +391,13 @@ export default plugin.defineWindow((ctx) => {
     width: 760,
     wide: true,
     mobile: { title: "Wayfinder", order: 20, kind: "drawer", cached: true },
-    onFocus: (props) => activate(props.directory),
+    onFocus: (props) => activate(props.directory, panelOwner(props.sessionId, props.instance)),
     onClose: (props) => {
-      openDirs.delete(directoryKey(props.directory));
+      store.close(props.directory, panelOwner(props.sessionId, props.instance));
     },
     render: (view, props) => {
       const state = prepare(props.directory, props.width, props.height);
-      const controller = controllerFor(props.directory);
+      const controller = store.controller(props.directory);
       const key = `${directoryKey(props.directory)}:${props.width}x${props.height}:${changed.Version()}`;
       return view.Memo("wayfinder-map", key, () => renderPanel(view, { state, width: props.width, height: props.height }, controller.actions));
     },
@@ -456,9 +407,9 @@ export default plugin.defineWindow((ctx) => {
 
   const timer = setInterval(() => {
     const now = Date.now();
-    for (const key of [...openDirs]) {
-      const state = states.get(key);
-      if (state && needsRefresh(state, now)) void refresh(state.directory);
+    for (const directory of store.openDirectories()) {
+      const state = store.peekState(directory);
+      if (state && needsRefresh(state, now)) void store.refresh(directory);
     }
   }, 10_000);
   ctx.Disposing.Connect(() => clearInterval(timer));
