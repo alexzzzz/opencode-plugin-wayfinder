@@ -118,6 +118,41 @@ for (let y = card.y; y < card.y + card.height; y++) {
 }
 check(`a wheel notch over the legend neither zooms nor anchors (${wheelLeaks.slice(0, 3).join("; ") || "none"})`, wheelLeaks.length === 0);
 
+// A clipped box that runs past the map limit leaves the warning row as empty map space:
+// pressing there names no ticket and a climb never resolves to a hidden one, while a
+// wheel notch on that chrome row neither pins nor anchors the clipped block.
+const clippedView = { width: 80, height: 20, title: "chrome check", selected: "gh:103", zoom: 1 };
+const clippedPainting = paintMap(graph, clippedView);
+const clippedLimit = 2 + clippedPainting.area;
+let clippedCell: { x: number; y: number } | undefined;
+for (const node of clippedPainting.layout.nodes) {
+  const left = node.x + clippedPainting.dx;
+  const top = node.y + clippedPainting.dy;
+  if (top + node.h <= clippedLimit || left >= clippedView.width || left + node.w <= 0) continue;
+  for (let x = Math.max(0, left); x < Math.min(clippedView.width, left + node.w); x++) {
+    if (!inLegend(clippedPainting, x, clippedLimit)) {
+      clippedCell = { x, y: clippedLimit };
+      break;
+    }
+  }
+  if (clippedCell) break;
+}
+check("the chrome fixture has a clipped box reaching past the map limit", clippedCell !== undefined);
+if (clippedCell) {
+  const press = pressAt(clippedPainting, clippedCell.x, clippedCell.y);
+  const click = resolveClick(press, undefined, 1000);
+  check(
+    `a press on a clipped overflow row names no hidden ticket (got ${press.id ?? "none"})`,
+    press.id === undefined && click.select === undefined && click.open === undefined && (click.clear === true || press.chrome === true),
+  );
+  const nextZoom = paintMap(graph, { ...clippedView, zoom: 1.5 });
+  const wheel = zoomAt(clippedPainting, nextZoom, clippedCell);
+  check(
+    `a wheel notch on a clipped overflow row does not anchor a hidden ticket (got pan ${wheel.pan.x},${wheel.pan.y})`,
+    wheel.zoom === nextZoom.options.zoom && wheel.pan.x === 0 && wheel.pan.y === 0,
+  );
+}
+
 // The refresh transition: a failure keeps whatever map was loaded last and carries the
 // error; a success replaces the map and clears the error.
 const graphOf = (tickets: Ticket[]): MapGraph => ({
