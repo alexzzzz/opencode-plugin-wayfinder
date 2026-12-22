@@ -61,6 +61,46 @@ const check = (label: string, ok: boolean) => {
   console.log(`${ok ? "ok  " : "FAIL"} ${label}`);
 };
 
+/** Collinear overlaps between recorded segments of distinct jump wires. */
+const segmentOverlaps = (layout: ReturnType<typeof layoutMap>): string[] => {
+  const problems: string[] = [];
+  const jumps = layout.edges.filter((edge) => edge.jump);
+  for (const edge of jumps) {
+    if (!edge.segments.length) problems.push(`${edge.key} has no recorded segments`);
+    for (const segment of edge.segments) {
+      if (segment.axis === "horizontal" && Math.abs(segment.from.y - segment.to.y) > 0.01) {
+        problems.push(`${edge.key} has a non-horizontal horizontal segment`);
+      }
+      if (segment.axis === "vertical" && Math.abs(segment.from.x - segment.to.x) > 0.01) {
+        problems.push(`${edge.key} has a non-vertical riser`);
+      }
+    }
+  }
+  for (let i = 0; i < jumps.length; i++) {
+    for (let j = i + 1; j < jumps.length; j++) {
+      const a = jumps[i]!;
+      const b = jumps[j]!;
+      for (const sa of a.segments) {
+        for (const sb of b.segments) {
+          if (sa.axis !== sb.axis) continue;
+          if (sa.axis === "horizontal") {
+            if (Math.abs(sa.from.y - sb.from.y) > 0.01) continue;
+            const start = Math.max(Math.min(sa.from.x, sa.to.x), Math.min(sb.from.x, sb.to.x));
+            const end = Math.min(Math.max(sa.from.x, sa.to.x), Math.max(sb.from.x, sb.to.x));
+            if (end - start > 0.01) problems.push(`${a.key} and ${b.key} share horizontal run on row ${sa.from.y}`);
+          } else {
+            if (Math.abs(sa.from.x - sb.from.x) > 0.01) continue;
+            const start = Math.max(Math.min(sa.from.y, sa.to.y), Math.min(sb.from.y, sb.to.y));
+            const end = Math.min(Math.max(sa.from.y, sa.to.y), Math.max(sb.from.y, sb.to.y));
+            if (end - start > 0.01) problems.push(`${a.key} and ${b.key} share vertical riser on column ${sa.from.x}`);
+          }
+        }
+      }
+    }
+  }
+  return problems;
+};
+
 const ticket = (id: number, title: string, extras: Partial<MapGraph["tickets"][number]> = {}) => ({
   id: `gh:${id}`,
   title,
@@ -314,6 +354,45 @@ for (const edge of layout.edges) {
 }
 check("jump corridors avoid intermediate cards", clearCorridors);
 
+// Three jumps across the same columns must use separate rows and riser lanes.
+{
+  const probeGraph: MapGraph = {
+    id: "gh:100",
+    title: "Three-jump probe",
+    warnings: [],
+    tickets: [
+      ticket(100, "Three-jump probe", { type: "map" }),
+      ticket(1, "A"),
+      ticket(2, "B", { blockedBy: ["gh:1"] }),
+      ticket(3, "C", { blockedBy: ["gh:2", "gh:1"] }),
+      ticket(4, "D", { blockedBy: ["gh:3", "gh:2", "gh:1"] }),
+    ],
+  };
+  const probe = layoutMap(probeGraph);
+  const probeJumps = probe.edges.filter((edge) => edge.jump);
+  const probeOverlaps = segmentOverlaps(probe);
+  let probeClear = true;
+  for (const edge of probeJumps) {
+    for (let layer = edge.fromLayer + 1; layer < edge.toLayer; layer++) {
+      for (const card of probe.layers[layer] ?? []) {
+        for (let index = 1; index < edge.points.length - 1; index++) {
+          const a = edge.points[index]!;
+          const b = edge.points[index + 1]!;
+          if (Math.abs(a.y - b.y) > 0.01) continue;
+          const minX = Math.min(a.x, b.x);
+          const maxX = Math.max(a.x, b.x);
+          if (maxX < card.x || minX > card.x + card.w) continue;
+          if (a.y > card.y && a.y < card.y + card.h) probeClear = false;
+        }
+      }
+    }
+  }
+  check("the probe graph routes three jump wires", probeJumps.length === 3);
+  check("three-jump probe: no two jump wires share a horizontal segment or vertical riser", probeOverlaps.length === 0);
+  check("three-jump probe: jump corridors still avoid intermediate cards", probeClear);
+  check("the sample map has no overlapping jump wire segments", segmentOverlaps(layout).length === 0);
+}
+
 // SVG path and arrowhead for each wire stay finite and point at the target.
 let pathsValid = true;
 for (const edge of layout.edges) {
@@ -465,6 +544,7 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
     }
   }
   check("a dense map routes every jump through a clear row", denseLayout.edges.some((e) => e.jump) && denseClear);
+  check("a dense map has no overlapping jump wire segments", segmentOverlaps(denseLayout).length === 0);
 }
 
 // Navigation moves along the geometry in each direction, with exact expected ids.
