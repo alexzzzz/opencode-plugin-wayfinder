@@ -65,6 +65,20 @@ if (!existsSync(packageJsonPath) || !existsSync(publishScript)) {
 
 let pkg = readPackage()
 const name = pkg.name ?? "package"
+const packagedPaths = Array.isArray(pkg.files)
+  ? pkg.files.filter((entry) => typeof entry === "string" && entry !== "" && !entry.startsWith("!"))
+  : []
+if (packagedPaths.length > 0) {
+  const untracked = runGit(["-c", "core.quotePath=false", "ls-files", "--others", "--", ...packagedPaths])
+  if (untracked !== "") {
+    const paths = untracked.split(/\r?\n/).filter(Boolean)
+    fail(
+      `Untracked files under packaged paths are absent from the pushed commit and would be published:\n${paths
+        .map((file) => `  ${file}`)
+        .join("\n")}`,
+    )
+  }
+}
 const gitDir = runGit(["rev-parse", "--absolute-git-dir"])
 const markerPath = path.join(gitDir, "pre-push-published-head")
 
