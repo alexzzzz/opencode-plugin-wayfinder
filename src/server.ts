@@ -4,6 +4,6 @@
 import { Plugin } from "@opencode/plugin"
 
 export default Plugin.define({
-  id: "wayfinder.server",
+  id: "wayfinder",
   setup() {},
 })
