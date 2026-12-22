@@ -21,12 +21,12 @@ import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from ".
 import { palette } from "./palette.ts";
 import { nextSnapshot, openPanelSelection, type Snapshot } from "./panel.ts";
 import {
-  canReuse,
   inLegend,
-  paintMap,
+  paintingFor as paintingFromCache,
   viewOptions,
   type CachedPainting,
   type Painting,
+  type PaintingCache,
   type ResolvedView,
   type ViewOptions,
 } from "./render.ts";
@@ -94,6 +94,8 @@ let picked = false;
  * comes from the same painting the eye saw.
  */
 let painted: (CachedPainting & { x: number; y: number }) | undefined;
+/** The painting cache: the frame on screen plus any target painting prepared for selection. */
+const paintCache: PaintingCache = {};
 
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
@@ -181,14 +183,15 @@ function mapOptions(): ResolvedView | undefined {
 
 /**
  * The painting for a view: the panel's own last painting when it still answers for this
- * view, a fresh one otherwise. `canReuse` holds the whole test, including whether the
- * tickets are the ones the painting drew, so a refresh costs one layout pass instead of a
- * picture naming blocks that no longer exist.
+ * view, the target painting prepared by selection compensation when it matches, or a fresh
+ * one otherwise. `canReuse` holds the whole test, including whether the tickets the
+ * painting drew are the same list, so a refresh costs one layout pass instead of a picture
+ * naming blocks that no longer exist.
  */
 function paintingFor(options: ViewOptions): Painting {
   const list = tickets();
-  if (painted && canReuse(painted, list, options)) return painted.painting;
-  return paintMap(list, options);
+  paintCache.displayed = painted;
+  return paintingFromCache(paintCache, list, options);
 }
 
 /** The painting a screen point lands on, and the point in that painting's own cells. */
@@ -271,6 +274,8 @@ function applySelection(id: string | undefined) {
 function closePanel() {
   panelInput = undefined;
   painted = undefined;
+  paintCache.displayed = undefined;
+  paintCache.prepared = undefined;
   cancelWheel();
   wheelState = undefined;
   context?.ui.panel.close();
@@ -628,6 +633,9 @@ export default {
       detachKeys = undefined;
       context = undefined;
       panelInput = undefined;
+      painted = undefined;
+      paintCache.displayed = undefined;
+      paintCache.prepared = undefined;
     };
   },
 } satisfies Plugin.Definition;
