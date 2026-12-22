@@ -88,32 +88,25 @@ both light and dark mode.
 
 ## Install
 
-```bash
-bun install
-bun run build
+The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`.
+
+```sh
+opencode plugin add @alexzzzz/opencode-wayfinder-plugin
 ```
 
-Then add the repository to `plugins` in `~/.config/opencode/opencode.jsonc`:
-
-```json
-"plugins": ["file:///G:/repos/opencode-plugins/opencode-wayfinder-plugin"]
-```
+Or keep `@alexzzzz/opencode-wayfinder-plugin@latest` in the `plugins` array of
+`~/.config/opencode/opencode.jsonc`.
 
 The package exports a no-op server entry so the server lists it; `/plugins` can then check and update the
-whole package. Restart the TUI, open a session, and run `/wayfinder`. The command needs a session route:
-from the start screen it says so instead of opening.
+whole package with `opencode plugin update`. Restart the TUI, open a session, and run `/wayfinder`. The
+command needs a session route: from the start screen it says so instead of opening.
 
 ### OpenCode Desktop
 
 The same package also carries the desktop half: `package.json` exports `./gui-experimental`
 pointing at `gui/plugin.toml`, and OpenCode Desktop loads the TypeScript sources in `gui/` directly.
-Add the package to `plugins` in the OpenCode config as above, open a session in a repository with a
-wayfinder map, and run `/wayfinder` or `Wayfinder: Open map` from the command palette. For a local
-checkout, point the desktop binary at the GUI folder instead:
-
-```bash
-opencode-desktop --plugin-dir ./gui
-```
+Install the package as above, open a session in a repository with a
+wayfinder map, and run `/wayfinder` or `Wayfinder: Open map` from the command palette.
 
 The desktop panel shows the same columns of tickets as native cards over a canvas of wires and
 arrowheads. Below `72%` zoom the cards collapse to compact mark chips. The header has buttons for

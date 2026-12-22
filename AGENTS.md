@@ -28,6 +28,11 @@ The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`.
 version not already published, bumping by the requested kind (default patch), runs
 `npm run check`, packs the tarball and uploads it over SSH to the registry host.
 
+Every change to the plugin is published and installed. After editing the plugin, run
+`bun run publish:registry`, then `opencode plugin update @alexzzzz/opencode-wayfinder-plugin`
+and `opencode plugin check`; the host loads the published package from the registry,
+never a local copy. A change that is not published and updated is not done.
+
 ## Agent skills
 
 ### Issue tracker
