@@ -1,13 +1,21 @@
 # @alexzzzz/opencode-wayfinder-plugin
 
-An OpenCode TUI plugin that renders a wayfinder map as a dependency graph in the terminal.
+An OpenCode plugin that renders a wayfinder map as a dependency graph in the terminal and in OpenCode Desktop.
 
 ## How the map is drawn
 
-Read `notes/graph-layout.md` before changing `src/layout.ts` or `src/render.ts`: it is the
-design of the whole pipeline — layering, ordering, wire routing, box widths, gaps, zoom
-levels. `notes/frames.txt` is the recorded picture, written by `bun run frames`;
-`bun run frames:print` shows it.
+Read `notes/graph-layout.md` before changing `gui/core/layout.ts` or `src/render.ts`: it is the
+design of the TUI pipeline — layering, ordering, wire routing, box widths, gaps, zoom levels.
+`src/` re-exports the shared model, layout and navigation from `gui/core/`. `notes/frames.txt`
+is the recorded TUI picture, written by `bun run frames`; `bun run frames:print` shows it.
+
+The desktop half lives in `gui/`: `plugin.toml` is the manifest (contract 1.22, `process`
+capability), `init.ts` owns the panel, commands, input and refresh timer, `render.ts` builds
+native cards over a canvas of wires, `core/map-layout.ts` and `core/camera.ts` hold the pure
+world geometry and camera maths, `core/github.ts` parses the GraphQL response, and `source.ts`
+runs `gh` through the host `Process` service. Desktop loads these `.ts` files directly; there is
+no separate GUI build. Keep GUI logic in pure modules under `gui/core/` so `scripts/verify-gui.ts`
+can check it without the app.
 
 ## Publishing
 

@@ -1,10 +1,11 @@
 # @alexzzzz/opencode-wayfinder-plugin
 
 Draws a [wayfinder](https://github.com/alexzzzz/opencode-plugin-wayfinder/issues/1) map as a
-dependency graph inside the opencode TUI: the map issue is a card above the columns, a column is a
-step in the order the work can be taken, and every dependency is an arrow. There is one mode, and the
-wheel decides how much of a ticket shows: below `1x` a ticket is its state mark and its number, from
-`1x` up it is a box with its name, and the arrows are drawn either way.
+dependency graph inside the opencode TUI and OpenCode Desktop: the map issue is a card above the
+columns, a column is a step in the order the work can be taken, and every dependency is an arrow.
+The two halves share the same map model, GitHub parser, layering and navigation rules. In the TUI
+the wheel decides how much of a ticket shows: below `1x` a ticket is its state mark and its number,
+from `1x` up it is a box with its name, and the arrows are drawn either way.
 
 ```
  @alexzzzz/opencode-wayfinder-plugin
@@ -101,6 +102,38 @@ Then add the repository to `plugins` in `~/.config/opencode/cli.json`:
 Restart the TUI, open a session, and run `/wayfinder`. The command needs a session route: from the
 start screen it says so instead of opening.
 
+### OpenCode Desktop
+
+The same package also carries the desktop half: `package.json` exports `./gui-experimental`
+pointing at `gui/plugin.toml`, and OpenCode Desktop loads the TypeScript sources in `gui/` directly.
+Add the package to `plugins` in the OpenCode config as above, open a session in a repository with a
+wayfinder map, and run `/wayfinder` or `Wayfinder: Open map` from the command palette. For a local
+checkout, point the desktop binary at the GUI folder instead:
+
+```bash
+opencode-desktop --plugin-dir ./gui
+```
+
+The desktop panel shows the same columns of tickets as native cards over a canvas of wires and
+arrowheads. Below `72%` zoom the cards collapse to compact mark chips. The header has buttons for
+opening the map issue, zooming out, resetting to `100%`, zooming in, fitting the whole map and
+refreshing; the footer keeps the selected ticket, its state and an `Open issue` button. The map
+stays read-only and reads GitHub through the desktop host's `Process` service and `gh`.
+
+| Input | Action |
+| --- | --- |
+| click a card | select it; click empty space clears the selection |
+| double-click a card | open its issue in the browser |
+| drag | pan the map |
+| wheel or trackpad pinch | zoom around the pointer; a plain two-finger scroll pans |
+| `↑` `↓` `←` `→` | move the selection to the card in that direction |
+| `tab` / `shift+tab` | next / previous ready ticket (the frontier) |
+| `enter` | open the selected issue |
+| `f` | fit the whole map |
+| `+` `-` `0` | zoom in, zoom out, reset to 100% |
+| `r` | refresh now |
+| `escape` / `q` | clear selection / close the panel |
+
 ## Keys
 
 | Key | Action |
@@ -127,7 +160,8 @@ composer.
 GitHub issues in the current repository: the open issue labelled `wayfinder:map`, its **sub-issues**
 as tickets, `wayfinder:<type>` labels as ticket types, the assignee as the claim, and GitHub's
 native `blockedBy` dependencies as edges. One `gh api graphql` request per refresh; `gh` must be
-installed (it may be off `PATH`). The map refreshes every 30 seconds while the panel is open.
+installed (it may be off `PATH`). The map refreshes every 30 seconds while the panel is open, and a
+failed refresh keeps the last loaded map on screen under an error banner.
 
 A closed ticket shows how it ended: GitHub's `stateReason` decides between a green tick
 (`COMPLETED`) and a red cross (`NOT_PLANNED`), and the `wayfinder:cancelled` label forces the cross,

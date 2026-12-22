@@ -1,31 +1,33 @@
 {
   "name": "@alexzzzz/opencode-wayfinder-plugin",
   "version": "0.1.5",
-  "description": "opencode TUI plugin: a wayfinder map as a dependency graph in the terminal",
+  "description": "opencode plugin: a wayfinder map as a dependency graph in the TUI and OpenCode Desktop",
   "license": "MIT",
   "type": "module",
   "exports": {
     "./tui": {
-      "types": "./dist/tui.d.ts",
+      "types": "./dist/src/tui.d.ts",
       "import": "./dist/tui.js"
-    }
+    },
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "dist",
     "src",
+    "gui",
     "README.md"
   ],
   "scripts": {
     "build": "bun run build.mjs && tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "verify": "bun scripts/verify-pan.ts && bun scripts/verify-zoom.ts && bun scripts/verify-wheel.ts && bun scripts/verify-color.ts && bun scripts/verify-wires.ts && bun scripts/verify-gaps.ts && bun scripts/verify-click.ts && bun scripts/verify-nav.ts && bun scripts/verify-legend.ts && bun scripts/verify-painting.ts && bun scripts/verify-wide.ts && bun scripts/verify-github.ts && bun scripts/verify-panel.ts && bun scripts/verify-publish.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p gui/tsconfig.json",
+    "verify": "bun scripts/verify-pan.ts && bun scripts/verify-zoom.ts && bun scripts/verify-wheel.ts && bun scripts/verify-color.ts && bun scripts/verify-wires.ts && bun scripts/verify-gaps.ts && bun scripts/verify-click.ts && bun scripts/verify-nav.ts && bun scripts/verify-legend.ts && bun scripts/verify-painting.ts && bun scripts/verify-wide.ts && bun scripts/verify-github.ts && bun scripts/verify-panel.ts && bun scripts/verify-gui.ts && bun scripts/verify-publish.ts",
     "frames": "bun scripts/prototype.ts",
     "frames:print": "bun scripts/prototype.ts --print",
     "check": "bun run typecheck && bun run verify && bun run build",
     "publish:registry": "node scripts/publish-registry.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "2.0.18"
+    "@opencode/plugin": "2.6.6"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.6.5",

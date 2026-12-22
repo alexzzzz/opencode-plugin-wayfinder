@@ -7,6 +7,10 @@ rows, given the rendering limits found in #2 (text cells, no images, `renderAfte
 Frames produced by the prototype are in [frames.txt](./frames.txt). Rebuild them with
 `bun run frames` and print them with `bun run frames:print`.
 
+The shared model, layering and navigation now live under `gui/core/` so the desktop GUI can use
+them too; the desktop card and wire geometry is in `gui/core/map-layout.ts` and its camera in
+`gui/core/camera.ts`. The files under `src/` remain the TUI renderer and thin re-export shims.
+
 ## What was built
 
 | File | Role |

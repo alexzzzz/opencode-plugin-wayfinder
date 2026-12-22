@@ -87,6 +87,8 @@ const scope = `@${m[1]}`
 const shortName = m[2]
 
 const packageSnapshot = readFileSync(packageJsonPath)
+const pluginTomlPath = join(process.cwd(), "gui", "plugin.toml")
+const pluginTomlSnapshot = existsSync(pluginTomlPath) ? readFileSync(pluginTomlPath) : null
 let packageChanged = false
 let tempDir = null
 let uploadedMetadata = false
@@ -97,7 +99,9 @@ let tarballFinalRemote = null
 let tarballMoved = false
 
 function restore() {
-  if (packageChanged) writeFileSync(packageJsonPath, packageSnapshot)
+  if (!packageChanged) return
+  writeFileSync(packageJsonPath, packageSnapshot)
+  if (pluginTomlSnapshot) writeFileSync(pluginTomlPath, pluginTomlSnapshot)
 }
 
 try {
@@ -110,6 +114,10 @@ try {
     pkg.version = version
     packageChanged = true
     writeFileSync(packageJsonPath, `${JSON.stringify(pkg, null, 2)}\n`)
+    if (pluginTomlSnapshot) {
+      const manifest = pluginTomlSnapshot.toString("utf8").replace(/^version\s*=\s*"[^"]*"/mu, `version = "${version}"`)
+      writeFileSync(pluginTomlPath, manifest)
+    }
     console.log(`${pkg.name}: ${currentVersion} is already published, bumped to ${version}`)
   }
 
