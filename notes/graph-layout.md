@@ -22,7 +22,7 @@ them too; the desktop card and wire geometry is in `gui/core/map-layout.ts` and 
 | `src/legend.ts` | Legend card: plans its rows for the panel height and draws the key in the bottom-right corner. |
 | `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, one rectangle per ticket, the layout, its offset, its map area, and the view it was built for. |
 | `src/map.ts` | The map model (`MapGraph`) and the ticket warning formatter (`ticketWarning`). |
-| `src/source/github.ts` | GitHub source: `gh` discovery, one GraphQL request per refresh, the pure `parseGithubMap` payload parser, and type-label and collection-limit warnings. |
+| `src/source/github.ts` | TUI GitHub source adapter: runs the shared `gh` load sequence through Bun; the pure parser lives in `gui/core/github.ts`. |
 | `src/view.ts` | Pure view maths: selection compensation and zooming around a pointer, with no Solid or plugin state. |
 | `src/cursor.ts` | Zoom-to-pointer pin maths: the ticket under the pointer and the screen cell to keep there. |
 | `src/pan.ts` | Mouse pan maths: grab start, drag offset and scaled pan. |
@@ -181,12 +181,15 @@ start at the first ticket and the picture is only the dependencies.
 
 ## Where the map comes from
 
-`src/source/github.ts` reads a wayfinder map from GitHub through the `gh` CLI, which owns the
-credentials: the panel never holds a token. `loadGithubMap` finds the repository and the open issue
-labelled `wayfinder:map`, then makes one `gh api graphql` request per refresh. The request returns
-the map issue and its first page of sub-issues with state, `stateReason`, labels, assignee and
-`blockedBy` dependencies. `parseGithubMap` turns the decoded payload into a `MapGraph` with no `gh`,
-network or repository behind it, so fixture checks can pin what the parser does.
+`gui/core/github-loader.ts` owns the shared GitHub CLI load sequence used by both the TUI
+(`src/source/github.ts`) and Desktop (`gui/source.ts`) adapters. Those adapters only execute the
+finished commands (Bun's spawn or the host `Process` service), so both halves send the same `gh`
+commands and map the same results and errors. The `gh` CLI owns the credentials: the panel never
+holds a token. The loader finds the repository and the open issue labelled `wayfinder:map`, then
+makes one `gh api graphql` request per refresh. The request returns the map issue and its first
+page of sub-issues with state, `stateReason`, labels, assignee and `blockedBy` dependencies.
+`parseGithubMap` turns the decoded payload into a `MapGraph` with no `gh`, network or repository
+behind it, so fixture checks can pin what the parser does.
 
 - **Types.** A `wayfinder:<type>` label sets the ticket type (`research`, `prototype`, `grilling`,
   `task`). A sub-issue with no valid type label is skipped with a warning naming its issue number;
