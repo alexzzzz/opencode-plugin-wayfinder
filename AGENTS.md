@@ -12,10 +12,11 @@ is the recorded TUI picture, written by `bun run frames`; `bun run frames:print`
 The desktop half lives in `gui/`: `plugin.toml` is the manifest (contract 1.22, `process`
 capability), `init.ts` owns the panel, commands, input and refresh timer, `render.ts` builds
 native cards over a canvas of wires, `core/map-layout.ts` and `core/camera.ts` hold the pure
-world geometry and camera maths, `core/github.ts` parses the GraphQL response, and `source.ts`
-runs `gh` through the host `Process` service. Desktop loads these `.ts` files directly; there is
-no separate GUI build. Keep GUI logic in pure modules under `gui/core/` so `scripts/verify-gui.ts`
-can check it without the app.
+world geometry and camera maths, `core/github.ts` parses the GraphQL response, and
+`core/github-loader.ts` owns the shared `gh` command sequence and error mapping. `source.ts` runs
+those commands through the host `Process` service. Desktop loads these `.ts` files directly; there
+is no separate GUI build. Keep GUI logic in pure modules under `gui/core/` so
+`scripts/verify-gui.ts` can check it without the app.
 
 ## Publishing
 
