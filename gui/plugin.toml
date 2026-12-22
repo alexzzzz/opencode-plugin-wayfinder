@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "wayfinder"
 name = "Wayfinder"
-version = "0.1.8"
+version = "0.1.9"
 contract = "1.22"
 entry = "init.ts"
 description = "Show this repository's wayfinder map as an interactive dependency graph"
