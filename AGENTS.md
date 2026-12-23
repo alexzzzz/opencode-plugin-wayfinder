@@ -41,7 +41,7 @@ host. To publish manually instead, run `bun run publish:registry`, commit the bu
 manifests (including `gui/plugin.toml`), and push with `git push --no-verify`.
 
 Every change to the plugin is published and installed. After pushing `main`, run
-`opencode plugin update wayfinder` and `opencode plugin check`;
+`opencode plugin update @alexzzzz/opencode-wayfinder-plugin@latest` and `opencode plugin check`;
 the host loads the published package from the registry, never a local copy. A change that is
 not published and updated is not done.
 
