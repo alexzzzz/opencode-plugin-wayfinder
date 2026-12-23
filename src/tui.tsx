@@ -8,13 +8,19 @@
  *   at paint time instead of being a reactive text tree.
  */
 
-import { For, createRoot, createSignal, onMount } from "solid-js";
+import { For, createRoot, createSignal, onCleanup, onMount } from "solid-js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { KeyEvent, OptimizedBuffer, RGBA } from "@opentui/core";
 import type { Plugin } from "@opencode/plugin/tui";
 import { REFRESH_MS } from "../gui/core/refresh.ts";
-import { createPanelControllers, type PanelController } from "./controller.ts";
+import {
+  createPanelControllers,
+  createPanelLifecycle,
+  type MapKeyEvent,
+  type PanelController,
+  type PanelLifecycle,
+} from "./controller.ts";
 import { frontierOf } from "./layout.ts";
 import { beginGrab, dragTo, type Grab } from "./pan.ts";
 import { DRAG_CELLS, pressAt, resolveClick, type Click, type Press } from "./click.ts";
@@ -69,8 +75,8 @@ const [terminalHeight, setTerminalHeight] = createRoot(() => createSignal(0));
 let context: Plugin.Context | undefined;
 let panelInput: PanelInput | undefined;
 let repaint: (() => void) | undefined;
-let detachKeys: (() => void) | undefined;
-let timerStarted = false;
+/** Owns the live panel's key listener and refresh timer for this plugin generation. */
+let lifecycle: PanelLifecycle | undefined;
 let drag: Grab | undefined;
 /** A press that may still turn into a click: where it started, what was under it, and whether it travelled. */
 let press: Press | undefined;
@@ -216,12 +222,22 @@ function applySelection(controller: PanelController, id: string | undefined) {
   repaint?.();
 }
 
-function closePanel() {
+/** Clears the live-panel globals and returns the controller they belonged to. */
+function clearPanelState(): PanelController | undefined {
   panelInput = undefined;
+  drag = undefined;
+  press = undefined;
+  lastClick = undefined;
   cancelWheel();
   wheelState = undefined;
   const controller = active;
   active = undefined;
+  return controller;
+}
+
+function closePanel() {
+  lifecycle?.release();
+  const controller = clearPanelState();
   if (controller) controllers.close(controller.panel);
   context?.ui.panel.close();
   repaint?.();
@@ -316,24 +332,13 @@ function wheelAt(controller: PanelController, point: { x: number; y: number }, s
   repaint?.();
 }
 
-/** The keys the map uses while it is open; every other key belongs to the host. */
-const MAP_KEYS = new Set(["up", "left", "down", "right", "tab", "return", "enter", "r", "q", "escape"]);
-
-function handleKey(event: KeyEvent) {
-  if (!panelInput) return;
+/** Runs a map key already claimed by the lifecycle for the live focused panel. */
+function runMapKey(name: string) {
   const controller = active;
   if (!controller) return;
-  const name = String((event as { name?: string }).name ?? "");
-  if (!MAP_KEYS.has(name)) return;
-  // The map owns the keys it uses while it is open. Without this the host also reads an
-  // arrow key as focus navigation, moves the caret to the composer, and the next `q`
-  // types into the prompt instead of closing the map: the renderer runs global keypress
-  // handlers first and honours `preventDefault`, so claiming the key here is enough.
-  event.preventDefault();
-  event.stopPropagation();
-  // Belt and braces: if the host read the same key first and handed focus to the composer,
-  // the next plain key would land there, so the map takes focus back on every key it uses.
-  panelInput.focus();
+  // Belt and braces: if the host handed focus to the composer for a moment, the next
+  // plain key would land there, so the map takes focus back on every key it owns.
+  panelInput?.focus();
   switch (name) {
     case "up":
     case "left":
@@ -402,14 +407,45 @@ function buildFrame(
 
 function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number; controller: PanelController }) {
   const controller = props.controller;
-  panelInput = props.input;
-  active = controller;
+  let release: (() => boolean) | undefined;
+
   // The map takes the keyboard as it opens, not only when the mouse lands on it: a
-  // panel that starts unfocused sends its first keystroke to the composer.
+  // panel that starts unfocused sends its first keystroke to the composer. The lifecycle
+  // binds one key listener and one refresh timer to this mounted panel; closing the
+  // panel through the host, another plugin, or a session switch runs this cleanup.
   onMount(() => {
+    panelInput = props.input;
+    active = controller;
+    release = lifecycle?.show({
+      name: props.input.name,
+      sessionID: props.input.sessionID,
+      // Read through the host's reactive slot input: a focused dialog blurs the panel
+      // while leaving it mounted, and map keys belong to the dialog until focus returns.
+      focused: () => props.input.focused,
+    });
     props.input.focus();
     const state = controller.snapshot();
     if (!state.graph && state.error === undefined && !controller.inFlight()) void controller.refresh();
+  });
+
+  onCleanup(() => {
+    const releaseCurrent = release;
+    release = undefined;
+    // A stale cleanup from a previous mount must not release the panel that replaced it.
+    const released = releaseCurrent ? releaseCurrent() : true;
+    if (released && active === controller) clearPanelState();
+    const open = context?.ui.panel.current();
+    const stillOpen = open?.name === NAME && open.sessionID === controller.panel;
+    if (!(released && stillOpen)) {
+      // Fullscreen toggles remount the slot, so let a replacement mount claim the
+      // controller first; a host-side close or session switch leaves it unclaimed and
+      // releases the old session's state without touching the new panel.
+      queueMicrotask(() => {
+        if (active === controller) return;
+        controllers.close(controller.panel);
+      });
+    }
+    if (released) repaint?.();
   });
 
   // Panning is a grab: the drag start stores the offset, and every move adds the
@@ -526,21 +562,40 @@ export default {
       }
     };
 
-    renderer.keyInput?.on?.("keypress", handleKey);
-    detachKeys = () => renderer.keyInput?.off?.("keypress", handleKey);
-
-    if (!timerStarted) {
-      timerStarted = true;
-      const timer = setInterval(() => {
+    // A fresh lifecycle object owns this plugin generation's keys and timer, so a hot
+    // reload after disposal starts exactly one binding and one timer again.
+    const instance = createPanelLifecycle({
+      panelName: NAME,
+      intervalMs: REFRESH_MS,
+      attachKeys: (handler) => {
+        const onKeypress = (event: KeyEvent) => handler(event as unknown as MapKeyEvent);
+        renderer.keyInput?.on?.("keypress", onKeypress);
+        return () => renderer.keyInput?.off?.("keypress", onKeypress);
+      },
+      schedule: (handler, ms) => {
+        const timer = setInterval(handler, ms);
+        (timer as { unref?: () => void }).unref?.();
+        return () => clearInterval(timer);
+      },
+      onKey: (name) => runMapKey(name),
+      onRefresh: () => {
         if (panelInput && active) void active.refresh();
-      }, REFRESH_MS);
-      (timer as { unref?: () => void }).unref?.();
-    }
+      },
+    });
+    lifecycle = instance;
 
     const panel = ctx.ui.slot({
       append: "session.panel",
       render: (input) => {
-        if (input.name !== NAME) return null;
+        if (input.name !== NAME) {
+          // The host slot now shows another panel: release Wayfinder's keys, timer and
+          // session state before the old claim's cleanup runs.
+          if (instance.slot(input.name)) {
+            const controller = clearPanelState();
+            if (controller) controllers.close(controller.panel);
+          }
+          return null;
+        }
         // Fullscreen gets the whole view; the two rows left alone are the host's own
         // chrome, which stays outside the panel whatever the presentation. A panel
         // keeps the height it has always had, because it shares the view with the chat.
@@ -595,13 +650,12 @@ export default {
       panel();
       commands();
       renderer.off?.("resize", syncHeight);
-      detachKeys?.();
-      detachKeys = undefined;
-      const controller = active;
-      active = undefined;
+      instance.dispose();
+      if (lifecycle === instance) lifecycle = undefined;
+      const controller = clearPanelState();
       if (controller) controllers.close(controller.panel);
+      repaint = undefined;
       context = undefined;
-      panelInput = undefined;
     };
   },
 } satisfies Plugin.Definition;

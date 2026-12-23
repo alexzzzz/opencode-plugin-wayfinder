@@ -1,5 +1,5 @@
 /**
- * Per-session state and refresh controller for the terminal map panel.
+ * Per-session state and host resources for the terminal map panel.
  *
  * The terminal host renders one panel at a time, but a map belongs to the session and
  * repository that opened it. Each panel identity owns its own snapshot, in-flight load,
@@ -8,8 +8,13 @@
  * directory resets the state and makes any result still in flight stale; a result whose
  * directory or generation no longer matches is discarded instead of installed.
  *
- * Host-free on purpose: the TUI entry point passes a loader and a repaint callback, and
- * checks drive the same controller without a terminal or Solid.
+ * The panel lifecycle owns the other half of the panel: one key listener and one refresh
+ * timer while a Wayfinder panel is live and focused. Closing the panel, rendering another
+ * panel name, or disposing the plugin releases both; a focused dialog keeps its keys.
+ *
+ * Host-free on purpose: the TUI entry point passes a loader and repaint callback, and the
+ * lifecycle takes the key subscription and timer scheduler as arguments, so checks drive
+ * the same controllers without a terminal or Solid.
  */
 
 import { frontierOf, type Ticket } from "./layout.ts";
@@ -248,6 +253,127 @@ export function createPanelControllers(options: PanelControllersOptions): PanelC
       if (!controller) return;
       controller.reset();
       controllers.delete(panel);
+    },
+  };
+}
+
+/** Keys the map claims from the host while its panel is the live focused panel. */
+export const MAP_KEYS: ReadonlySet<string> = new Set([
+  "up",
+  "left",
+  "down",
+  "right",
+  "tab",
+  "return",
+  "enter",
+  "r",
+  "q",
+  "escape",
+]);
+
+/** The slice of a host key event the lifecycle inspects and claims. */
+export interface MapKeyEvent {
+  readonly name?: string;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+/** The mounted host panel that keys and the refresh timer belong to. */
+export interface LivePanel {
+  readonly name: string;
+  readonly sessionID: string;
+  /** Read at event time: a focused dialog makes the host panel unfocused while mounted. */
+  readonly focused: () => boolean;
+}
+
+export interface PanelLifecycleOptions {
+  /** The slot name Wayfinder owns. */
+  readonly panelName: string;
+  readonly intervalMs: number;
+  /** Subscribes to host key events and returns the detach function. */
+  readonly attachKeys: (handler: (event: MapKeyEvent) => void) => () => void;
+  /** Starts the refresh interval and returns the cancel function. */
+  readonly schedule: (handler: () => void, ms: number) => () => void;
+  /** Runs one claimed map key. */
+  readonly onKey: (name: string) => void;
+  /** One refresh tick for the live panel. */
+  readonly onRefresh: () => void;
+}
+
+export interface PanelLifecycle {
+  /** The host slot rendered a panel name; releases our binding for any other name. */
+  slot(name: string): boolean;
+  /**
+   * Binds one key listener and one refresh timer to a mounted Wayfinder panel.
+   * The returned release is idempotent and only releases this binding, not a newer one.
+   */
+  show(panel: LivePanel): () => boolean;
+  /** Releases the live panel's resources; reports whether anything was live. */
+  release(): boolean;
+  /** Plugin cleanup: releases the live panel and ignores later binds in this generation. */
+  dispose(): boolean;
+}
+
+export function createPanelLifecycle(options: PanelLifecycleOptions): PanelLifecycle {
+  let live: LivePanel | undefined;
+  let token = 0;
+  let detach: (() => void) | undefined;
+  let cancel: (() => void) | undefined;
+  let disposed = false;
+
+  const stop = (): boolean => {
+    if (!live) return false;
+    token++;
+    live = undefined;
+    const stopKeys = detach;
+    const stopTimer = cancel;
+    detach = undefined;
+    cancel = undefined;
+    stopKeys?.();
+    stopTimer?.();
+    return true;
+  };
+
+  const claim = (event: MapKeyEvent): boolean => {
+    const panel = live;
+    if (!panel || !panel.focused()) return false;
+    const name = String(event.name ?? "");
+    if (!MAP_KEYS.has(name)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    options.onKey(name);
+    return true;
+  };
+
+  return {
+    slot(name) {
+      if (name === options.panelName) return false;
+      return stop();
+    },
+
+    show(panel) {
+      if (disposed) return () => false;
+      stop();
+      const mine = ++token;
+      live = panel;
+      detach = options.attachKeys(claim);
+      cancel = options.schedule(() => {
+        if (live !== panel || token !== mine) return;
+        options.onRefresh();
+      }, options.intervalMs);
+      return () => {
+        if (live !== panel || token !== mine) return false;
+        return stop();
+      };
+    },
+
+    release() {
+      return stop();
+    },
+
+    dispose() {
+      disposed = true;
+      return stop();
     },
   };
 }

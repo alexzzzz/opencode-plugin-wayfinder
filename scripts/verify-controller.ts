@@ -8,7 +8,7 @@
  *   back to a valid default selection.
  */
 
-import { createPanelControllers } from "../src/controller.ts";
+import { createPanelControllers, createPanelLifecycle, type MapKeyEvent } from "../src/controller.ts";
 import type { Ticket, TicketType } from "../src/layout.ts";
 import type { MapGraph } from "../src/map.ts";
 import { paintMap } from "../src/render.ts";
@@ -275,6 +275,242 @@ const check = (label: string, ok: boolean) => {
       controller.pan().y === 0 &&
       controller.zoom() === 1,
   );
+}
+
+// Panel lifecycle: keys and the refresh timer belong to the live, focused Wayfinder panel.
+// The host gives tests a key subscription and a timer scheduler instead of a terminal.
+{
+  const mapKeys = ["up", "left", "down", "right", "tab", "return", "enter", "r", "q", "escape"];
+  let keyHandler: ((event: MapKeyEvent) => void) | undefined;
+  let attaches = 0;
+  let detaches = 0;
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  let schedules = 0;
+  let cancels = 0;
+  const pressed: string[] = [];
+  let refreshes = 0;
+
+  const lifecycle = createPanelLifecycle({
+    panelName: "wayfinder",
+    intervalMs: 1000,
+    attachKeys(handler) {
+      attaches++;
+      keyHandler = handler;
+      return () => {
+        if (keyHandler === handler) keyHandler = undefined;
+        detaches++;
+      };
+    },
+    schedule(handler) {
+      schedules++;
+      const id = nextTimer++;
+      timers.set(id, handler);
+      return () => {
+        if (timers.delete(id)) cancels++;
+      };
+    },
+    onKey(name) {
+      pressed.push(name);
+    },
+    onRefresh() {
+      refreshes++;
+    },
+  });
+
+  const hostKey = (name: string, via?: (event: MapKeyEvent) => void) => {
+    let prevented = false;
+    let stopped = false;
+    const event: MapKeyEvent = {
+      name,
+      preventDefault: () => {
+        prevented = true;
+      },
+      stopPropagation: () => {
+        stopped = true;
+      },
+    };
+    if (via) via(event);
+    else keyHandler?.(event);
+    return { prevented, stopped };
+  };
+  const hostOwnsAllMapKeys = () => mapKeys.every((name) => !hostKey(name).prevented && !hostKey(name).stopped);
+
+  let focused = true;
+  const panel = { name: "wayfinder", sessionID: "session-1", focused: () => focused };
+  check("a closed panel starts with no key listener and no refresh timer", attaches === 0 && keyHandler === undefined && timers.size === 0);
+
+  const release = lifecycle.show(panel);
+  check(
+    "showing the panel binds exactly one key listener and one refresh timer",
+    attaches === 1 && keyHandler !== undefined && schedules === 1 && timers.size === 1,
+  );
+  check(
+    "every map key is claimed and dispatched while the panel is live and focused",
+    mapKeys.every((name) => {
+      const result = hostKey(name);
+      return result.prevented && result.stopped;
+    }) && pressed.join(",") === mapKeys.join(","),
+  );
+  const foreign = hostKey("a");
+  check("a key the map does not own stays with the host", !foreign.prevented && !foreign.stopped && pressed.length === mapKeys.length);
+  [...timers.values()][0]!();
+  check("the live timer ticks one refresh", refreshes === 1);
+
+  // A focused dialog keeps its keys while the Wayfinder panel stays mounted and focused=false.
+  focused = false;
+  const dialogClaimed = mapKeys.filter((name) => hostKey(name).prevented || hostKey(name).stopped);
+  check(
+    "a focused dialog keeps every map key while the panel remains mounted",
+    dialogClaimed.length === 0 && pressed.length === mapKeys.length && keyHandler !== undefined && timers.size === 1,
+  );
+  focused = true;
+  check("the map takes its keys back when focus returns", hostKey("down").prevented && pressed.at(-1) === "down");
+
+  // Host-side close: the host drops the panel and its slot cleanup releases the binding.
+  const staleKeyHandler = keyHandler!;
+  const staleTimer = [...timers.values()][0]!;
+  const pressesBeforeClose = pressed.length;
+  const refreshesBeforeClose = refreshes;
+  check("closing the live panel reports that it released the binding", release() === true);
+  check(
+    "host-side close detaches the key listener and clears the refresh timer",
+    keyHandler === undefined && timers.size === 0 && detaches === 1 && cancels === 1,
+  );
+  check("after host-side close every map key reaches the host again", hostOwnsAllMapKeys());
+  staleKeyHandler({ name: "q", preventDefault() {}, stopPropagation() {} });
+  staleTimer();
+  check(
+    "stale key and timer callbacks from the closed panel neither dispatch nor refresh",
+    pressed.length === pressesBeforeClose && refreshes === refreshesBeforeClose,
+  );
+  check("calling the old release a second time does nothing", release() === false && detaches === 1 && cancels === 1);
+
+  // Slot replacement: the host renders another panel name into the same slot.
+  const replaced = lifecycle.show(panel);
+  check("reopening after host-side close binds one listener and one timer", keyHandler !== undefined && timers.size === 1);
+  check("rendering another panel name in the slot releases Wayfinder's binding", lifecycle.slot("other-plugin") === true);
+  check(
+    "slot replacement detaches keys and clears the timer",
+    keyHandler === undefined && timers.size === 0 && replaced() === false,
+  );
+  check("after slot replacement every map key reaches the host again", hostOwnsAllMapKeys());
+  check("rendering the Wayfinder name does not bind resources by itself", lifecycle.slot("wayfinder") === false && keyHandler === undefined && timers.size === 0);
+
+  // Reopen: closing and opening the panel again starts exactly one live binding and one timer.
+  const firstOpen = lifecycle.show(panel);
+  const firstTimer = [...timers.values()][0]!;
+  firstOpen();
+  const secondOpen = lifecycle.show(panel);
+  const secondTimer = [...timers.values()][0]!;
+  const refreshCount = refreshes;
+  const pressCount = pressed.length;
+  check(
+    "reopening the panel leaves exactly one live key listener and one live timer",
+    keyHandler !== undefined && timers.size === 1 && detaches === cancels,
+  );
+  secondTimer();
+  firstTimer();
+  check("only the reopened panel's timer refreshes the map", refreshes === refreshCount + 1);
+  check("the reopened panel claims map keys once", hostKey("r").prevented && pressed.length === pressCount + 1);
+  const replacementOpen = lifecycle.show(panel);
+  const replacementCount = pressed.length;
+  secondOpen();
+  check(
+    "a stale release from the previous mount does not unbind the new mount",
+    keyHandler !== undefined && timers.size === 1 && hostKey("tab").prevented && pressed.length === replacementCount + 1,
+  );
+  replacementOpen();
+
+  // Disposal: plugin cleanup clears the timer and detaches the key listener.
+  const disposed = lifecycle.show(panel);
+  check("the panel binds before plugin disposal", keyHandler !== undefined && timers.size === 1);
+  const staleDisposedKey = keyHandler!;
+  const staleDisposedTimer = [...timers.values()][0]!;
+  const disposedPresses = pressed.length;
+  const disposedRefreshes = refreshes;
+  check("plugin disposal reports that it released the live panel", lifecycle.dispose() === true);
+  check(
+    "plugin disposal clears the refresh interval and detaches the key listener",
+    keyHandler === undefined && timers.size === 0 && disposed() === false,
+  );
+  check("after disposal every map key reaches the host again", hostOwnsAllMapKeys());
+  staleDisposedKey({ name: "q", preventDefault() {}, stopPropagation() {} });
+  staleDisposedTimer();
+  check(
+    "disposed key and timer callbacks neither dispatch nor refresh",
+    pressed.length === disposedPresses && refreshes === disposedRefreshes,
+  );
+  const afterDispose = lifecycle.show(panel);
+  check(
+    "a disposed lifecycle refuses later binds",
+    afterDispose() === false && keyHandler === undefined && timers.size === 0,
+  );
+}
+
+// A fresh plugin setup after disposal starts exactly one binding and one timer again.
+{
+  let keyHandler: ((event: MapKeyEvent) => void) | undefined;
+  let attaches = 0;
+  let timers = 0;
+  let refreshes = 0;
+  const lifecycle = createPanelLifecycle({
+    panelName: "wayfinder",
+    intervalMs: 1000,
+    attachKeys(handler) {
+      attaches++;
+      keyHandler = handler;
+      return () => {
+        if (keyHandler === handler) keyHandler = undefined;
+      };
+    },
+    schedule() {
+      timers++;
+      return () => {
+        timers--;
+      };
+    },
+    onKey() {},
+    onRefresh() {
+      refreshes++;
+    },
+  });
+  const panel = { name: "wayfinder", sessionID: "session-1", focused: () => true };
+  lifecycle.show(panel);
+  lifecycle.dispose();
+  const reloaded = createPanelLifecycle({
+    panelName: "wayfinder",
+    intervalMs: 1000,
+    attachKeys(handler) {
+      attaches++;
+      keyHandler = handler;
+      return () => {
+        if (keyHandler === handler) keyHandler = undefined;
+      };
+    },
+    schedule() {
+      timers++;
+      return () => {
+        timers--;
+      };
+    },
+    onKey() {},
+    onRefresh() {
+      refreshes++;
+    },
+  });
+  reloaded.show(panel);
+  const claimed = hostKeyWith(keyHandler, "up");
+  check(
+    "reopening after plugin disposal leaves exactly one key binding and one timer",
+    attaches === 2 && keyHandler !== undefined && timers === 1 && claimed,
+  );
+}
+
+function hostKeyWith(handler: ((event: MapKeyEvent) => void) | undefined, name: string): boolean {
+  let prevented = false;
+  handler?.({ name, preventDefault: () => (prevented = true), stopPropagation: () => {} });
+  return prevented;
 }
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
