@@ -31,7 +31,7 @@ import { clip, Frame, wrap, type Role, type Segment } from "./grid.ts";
 import { drawLegend, legendPlan, type LegendEntry, type Rect } from "./legend.ts";
 import { DEFAULT_ZOOM, formatZoom, isDefaultZoom, spaced } from "./zoom.ts";
 import { pinAt, type Pin, type Target } from "./cursor.ts";
-import { displayWidth } from "./width.ts";
+import { clusterWidth, displayWidth } from "./width.ts";
 
 /**
  * The mark a ticket wears. An open ticket says where it stands in the flow, a closed
@@ -335,10 +335,27 @@ function boxLayout(tickets: Ticket[], zoom: number, height: number): Layout {
 
 /** How many graph layouts the renderer has actually built; cached views reuse one. */
 let layoutCalls = 0;
+/** How many times the map layer was painted; panoffsets reuse it. */
+let mapPaints = 0;
 
 /** Number of times the renderer ran the graph layout, read by the drag-cost check. */
 export function layoutCallCount(): number {
   return layoutCalls;
+}
+
+/** Number of full map-layer paints, read by the drag and compensation reuse checks. */
+export function mapPaintCount(): number {
+  return mapPaints;
+}
+
+/**
+ * Drops the cached scene and map layer and resets the paint counters. The panel calls
+ * this when its controller closes so a closed session's ticket list is not kept alive.
+ */
+export function clearRenderCache(): void {
+  cachedScene = undefined;
+  layoutCalls = 0;
+  mapPaints = 0;
 }
 
 /** One laid-out scene: the geometry plus the resolved zoom and map area it was built for. */
@@ -347,6 +364,8 @@ interface Scene {
   readonly boxed: boolean;
   readonly layout: Layout;
   readonly area: number;
+  /** Map layers painted for this scene, keyed by selection; bounded small. */
+  readonly layers: Map<string, MapLayer>;
 }
 
 /**
@@ -373,16 +392,115 @@ function laidOut(tickets: Ticket[], options: ViewOptions): Scene {
   const area = mapArea(options.height);
   const layout = boxed ? boxLayout(tickets, zoom, area) : glyphLayout(tickets, zoom);
   layoutCalls++;
-  const built: Scene = { zoom, boxed, layout, area };
+  const built: Scene = { zoom, boxed, layout, area, layers: new Map() };
   cachedScene = { tickets, zoom, height: options.height, scene: built };
   return built;
 }
 
-function scene(tickets: Ticket[], options: ViewOptions) {
-  const base = laidOut(tickets, options);
-  // The map is placed inside its own rows; the panel's last rows belong to the legend.
-  const { dx, dy } = viewOffsets(base.layout, options.selected, { ...options, height: base.area + 3 }, 2);
-  return { ...base, dx, dy };
+/**
+ * A painted map in layout coordinates, before the panel crops and offsets it. It depends on
+ * the laid-out scene and the selection (which colours blocks and edges), not on pan,
+ * title, width or chrome, so a drag offsets this layer instead of painting the map again.
+ */
+interface MapLayer {
+  readonly cells: string[][];
+  readonly roles: Role[][];
+}
+
+/** How many selections' map layers one scene keeps before evicting the oldest. */
+const MAX_PAINTED_LAYERS = 3;
+
+function layerFor(tickets: Ticket[], view: ResolvedView, base: Scene): MapLayer {
+  const existing = base.layers.get(view.selected);
+  if (existing) {
+    // Refresh the LRU position so a target painting's selection stays reusable.
+    base.layers.delete(view.selected);
+    base.layers.set(view.selected, existing);
+    return existing;
+  }
+  const layout = base.layout;
+  const width = Math.max(1, layout.width);
+  const height = Math.max(1, layout.height);
+  const canvas = new Frame(width, height);
+  const frontier = frontierOf(tickets);
+  const byId = new Map(tickets.map((t) => [t.id, t]));
+
+  // Every dependency is drawn, at every zoom: the arrows are the map, and a reader who
+  // zooms out to see the whole graph still has to see who blocks whom.
+  const arrows: Arrow[] = [];
+  const refs: Label[] = [];
+  for (const edge of layout.edges) {
+    drawEdge(canvas, edge, 0, 0, edgeRole(edge, view.selected), base.boxed ? "box" : "glyph", arrows, refs);
+  }
+  // A reference owns its cells: a later wire crossing them must not scribble over the
+  // number, so every label goes on after the wires and before the arrowheads.
+  for (const ref of refs) {
+    canvas.runs(ref.x, ref.y, [[ref.text, ref.role]], displayWidth(ref.text));
+  }
+  for (const arrow of arrows) {
+    const cell = canvas.cells[arrow.y]?.[arrow.x];
+    // A mark-level wire ends in the target's port cell whether it arrived from the left or
+    // descended into it. Only a plain stroke turns into the arrowhead: a junction glyph
+    // belongs to a crossing wire and box arrows keep their place beside the border.
+    if (cell === "─" || (arrow.kind === "glyph" && cell === "│")) {
+      canvas.put(arrow.x, arrow.y, "▸", arrow.role);
+    }
+  }
+
+  for (const node of layout.nodes) {
+    const entry = byId.get(node.id);
+    if (!entry) continue;
+    const selected = node.id === view.selected;
+    if (base.boxed) drawBox(canvas, entry, node, frontier, selected);
+    else drawGlyph(canvas, entry, node, frontier, selected);
+  }
+  mapPaints++;
+  const layer: MapLayer = { cells: canvas.cells, roles: canvas.roles };
+  base.layers.set(view.selected, layer);
+  while (base.layers.size > MAX_PAINTED_LAYERS) {
+    const oldest = base.layers.keys().next().value;
+    if (oldest === undefined) break;
+    base.layers.delete(oldest);
+  }
+  return layer;
+}
+
+function blitLayer(frame: Frame, layer: MapLayer, dx: number, dy: number, top: number, bottom: number) {
+  const lastRow = Math.min(frame.height, bottom);
+  for (let y = Math.max(0, top); y < lastRow; y++) {
+    const sy = y - dy;
+    if (sy < 0 || sy >= layer.cells.length) continue;
+    const sourceRow = layer.cells[sy]!;
+    const sourceRoles = layer.roles[sy]!;
+    const targetRow = frame.cells[y]!;
+    const targetRoles = frame.roles[y]!;
+    for (let x = 0; x < frame.width; x++) {
+      const sx = x - dx;
+      if (sx < 0 || sx >= sourceRow.length) continue;
+      const ch = sourceRow[sx]!;
+      const role = sourceRoles[sx]!;
+      if (ch === "") {
+        const head = x > 0 ? targetRow[x - 1] : undefined;
+        if (head !== undefined && head !== "" && clusterWidth(head) === 2) {
+          targetRow[x] = "";
+          targetRoles[x] = role;
+        }
+        continue;
+      }
+      if (clusterWidth(ch) === 2) {
+        if (x + 1 >= frame.width || sx + 1 >= sourceRow.length || sourceRow[sx + 1] !== "") continue;
+        targetRow[x] = ch;
+        targetRoles[x] = role;
+        if (targetRow[x + 1] === undefined || targetRow[x + 1] !== "") {
+          targetRow[x + 1] = " ";
+          targetRoles[x + 1] = "chrome";
+        }
+        continue;
+      }
+      targetRow[x] = ch;
+      targetRoles[x] = role;
+    }
+  }
 }
 
 /**
@@ -473,6 +591,10 @@ export interface Painting {
   legend?: Rect & { entries: LegendEntry[] };
   /** One panel rectangle per ticket, in panel coordinates. */
   hits: Target[];
+  /** Ids of the tickets that received a clipped hit rectangle, in layout order. */
+  painted: string[];
+  /** Ids of the painted tickets cut off by the map's top or bottom limit. */
+  clipped: string[];
   /** The map in layout coordinates: the boxes, the wires, and any warning. */
   layout: Layout;
   /** Cell offset from layout coordinates to panel coordinates: a caller working in the
@@ -501,6 +623,14 @@ export function inLegend(painting: Painting, x: number, y: number): boolean {
  */
 export function inMap(painting: Painting, x: number, y: number): boolean {
   return x >= 0 && x < painting.options.width && y >= 2 && y < 2 + painting.area;
+}
+
+/**
+ * Whether a panel cell is chrome: the legend card, the header and clear row, the warning
+ * row, the footer, or any cell outside the panel. Chrome takes no map click, pan or wheel.
+ */
+export function onChrome(painting: Painting, x: number, y: number): boolean {
+  return inLegend(painting, x, y) || !inMap(painting, x, y);
 }
 
 /**
@@ -570,21 +700,27 @@ export function paintingFor(cache: PaintingCache, tickets: Ticket[], view: ViewO
 
 export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   const view = viewOptions(options);
+  const base = laidOut(tickets, view);
+  const { dx, dy } = viewOffsets(base.layout, view.selected, { ...view, height: base.area + 3 }, 2);
   const frame = new Frame(view.width, view.height);
-  const map = scene(tickets, view);
-  const frontier = frontierOf(tickets);
-  const byId = new Map(tickets.map((t) => [t.id, t]));
-  const mapBottom = 2 + map.area;
+  const mapBottom = 2 + base.area;
+  const layer = layerFor(tickets, view, base);
+  blitLayer(frame, layer, dx, dy, 2, mapBottom);
+
   const hits: Target[] = [];
-  for (const node of map.layout.nodes) {
+  const painted: string[] = [];
+  const clipped: string[] = [];
+  for (const node of base.layout.nodes) {
     // Clip each hit rectangle to the painted map rows: the header, clear row, warning
     // and footer are chrome, and rows past the map limit were never painted.
-    const top = Math.max(node.y + map.dy, 2);
-    const bottom = Math.min(node.y + map.dy + node.h, mapBottom);
+    const top = Math.max(node.y + dy, 2);
+    const bottom = Math.min(node.y + dy + node.h, mapBottom);
     if (bottom <= top) continue;
+    painted.push(node.id);
+    if (node.y + dy < 2 || node.y + dy + node.h > mapBottom) clipped.push(node.id);
     hits.push({
       id: node.id,
-      x: node.x + map.dx,
+      x: node.x + dx,
       y: top,
       w: node.w,
       h: bottom - top,
@@ -594,45 +730,10 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   // The map owns the rows above the legend card; nothing the map draws may reach into
   // them, so a ticket that runs past the area is cut by the panel edge like a wide map
   // is cut by its side, and the wheel or a drag brings it back.
-  frame.limit = 2 + map.area;
-
-  // Every dependency is drawn, at every zoom: the arrows are the map, and a reader who
-  // zooms out to see the whole graph still has to see who blocks whom.
-  const arrows: Arrow[] = [];
-  const refs: Label[] = [];
-  for (const edge of map.layout.edges) {
-    drawEdge(frame, edge, map.dx, map.dy, edgeRole(edge, view.selected), map.boxed ? "box" : "glyph", arrows, refs);
-  }
-  // A reference owns its cells: a later wire crossing them must not scribble over the
-  // number, so every label goes on after the wires and before the arrowheads.
-  for (const ref of refs) {
-    frame.runs(ref.x, ref.y, [[ref.text, ref.role]], displayWidth(ref.text));
-  }
-  for (const arrow of arrows) {
-    const cell = frame.cells[arrow.y]?.[arrow.x];
-    // A mark-level wire ends in the target's port cell whether it arrived from the left or
-    // descended into it. Only a plain stroke turns into the arrowhead: a junction glyph
-    // belongs to a crossing wire and box arrows keep their place beside the border.
-    if (cell === "─" || (arrow.kind === "glyph" && cell === "│")) {
-      frame.put(arrow.x, arrow.y, "▸", arrow.role);
-    }
-  }
-
-  for (const node of map.layout.nodes) {
-    const entry = byId.get(node.id);
-    if (!entry) continue;
-    const placed = { ...node, x: node.x + map.dx, y: node.y + map.dy };
-    const selected = node.id === view.selected;
-    if (map.boxed) drawBox(frame, entry, placed, frontier, selected);
-    else drawGlyph(frame, entry, placed, frontier, selected);
-  }
-
-  frame.blankRow(0);
   frame.blankRow(view.height - 2);
   frame.blankRow(view.height - 1);
-  frame.limit = Number.POSITIVE_INFINITY;
-  const cut = cutLabel(map.layout, map.dx, map.dy, view, map.area);
-  const right = [cut, zoomLabel(map.zoom)].filter(Boolean).join(" ");
+  const cut = cutLabel(base.layout, dx, dy, view, base.area);
+  const right = [cut, zoomLabel(view.zoom)].filter(Boolean).join(" ");
   header(frame, view.title, right);
   footer(frame, "wheel zoom  drag pans  enter open  q close");
   const legend = legendPlan(view.height);
@@ -641,7 +742,7 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   // then source warnings passed by the caller, then the layout's own warnings. Each keeps
   // its place before the clip, so the row shows as many as fit and never paints over the
   // legend card's cells.
-  const warnings = [view.error, ...view.warnings, ...map.layout.warnings].filter((warning) => warning.length > 0);
+  const warnings = [view.error, ...view.warnings, ...base.layout.warnings].filter((warning) => warning.length > 0);
   if (warnings.length) {
     const room = Math.max(0, card ? card.x - 2 : view.width - 2);
     frame.text(1, view.height - 2, clip(`! ${warnings.join(" · ")}`, room), room, "warning");
@@ -652,10 +753,12 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
     roles: frame.roles,
     legend: card,
     hits,
-    layout: map.layout,
-    dx: map.dx,
-    dy: map.dy,
-    area: map.area,
+    painted,
+    clipped,
+    layout: base.layout,
+    dx,
+    dy,
+    area: base.area,
     options: view,
   };
 }

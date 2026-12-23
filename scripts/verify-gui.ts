@@ -15,8 +15,11 @@ import {
   defaultSelection,
   edgePath,
   glyphOf,
+  jumpCorridorBlocked,
+  jumpWiresConflict,
   layoutMap,
   nextFrontier,
+  segmentAligned,
   stepTicket,
   wrapTitle,
 } from "../gui/core/map-layout.ts";
@@ -68,38 +71,22 @@ const segmentOverlaps = (layout: ReturnType<typeof layoutMap>): string[] => {
   for (const edge of jumps) {
     if (!edge.segments.length) problems.push(`${edge.key} has no recorded segments`);
     for (const segment of edge.segments) {
-      if (segment.axis === "horizontal" && Math.abs(segment.from.y - segment.to.y) > 0.01) {
-        problems.push(`${edge.key} has a non-horizontal horizontal segment`);
-      }
-      if (segment.axis === "vertical" && Math.abs(segment.from.x - segment.to.x) > 0.01) {
-        problems.push(`${edge.key} has a non-vertical riser`);
-      }
+      if (!segmentAligned(segment)) problems.push(`${edge.key} has a misaligned ${segment.axis} segment`);
     }
   }
   for (let i = 0; i < jumps.length; i++) {
     for (let j = i + 1; j < jumps.length; j++) {
       const a = jumps[i]!;
       const b = jumps[j]!;
-      for (const sa of a.segments) {
-        for (const sb of b.segments) {
-          if (sa.axis !== sb.axis) continue;
-          if (sa.axis === "horizontal") {
-            if (Math.abs(sa.from.y - sb.from.y) > 0.01) continue;
-            const start = Math.max(Math.min(sa.from.x, sa.to.x), Math.min(sb.from.x, sb.to.x));
-            const end = Math.min(Math.max(sa.from.x, sa.to.x), Math.max(sb.from.x, sb.to.x));
-            if (end - start > 0.01) problems.push(`${a.key} and ${b.key} share horizontal run on row ${sa.from.y}`);
-          } else {
-            if (Math.abs(sa.from.x - sb.from.x) > 0.01) continue;
-            const start = Math.max(Math.min(sa.from.y, sa.to.y), Math.min(sb.from.y, sb.to.y));
-            const end = Math.min(Math.max(sa.from.y, sa.to.y), Math.max(sb.from.y, sb.to.y));
-            if (end - start > 0.01) problems.push(`${a.key} and ${b.key} share vertical riser on column ${sa.from.x}`);
-          }
-        }
-      }
+      if (jumpWiresConflict(a, b)) problems.push(`${a.key} and ${b.key} share a wire segment`);
     }
   }
   return problems;
 };
+
+/** True when every jump corridor stays out of intermediate card interiors. */
+const corridorsClear = (layout: ReturnType<typeof layoutMap>): boolean =>
+  layout.edges.every((edge) => !jumpCorridorBlocked(layout.layers, edge));
 
 const ticket = (id: number, title: string, extras: Partial<MapGraph["tickets"][number]> = {}) => ({
   id: `gh:${id}`,
@@ -335,24 +322,7 @@ check("every wire starts and ends on a card port", portsValid);
 check("adjacent wires are curves and long wires are jumps", curves > 0 && jumps > 0);
 
 // Jump corridors must not pass through the middle of any intermediate card.
-let clearCorridors = true;
-for (const edge of layout.edges) {
-  if (!edge.jump) continue;
-  for (let layer = edge.fromLayer + 1; layer < edge.toLayer; layer++) {
-    for (const card of layout.layers[layer] ?? []) {
-      for (let index = 1; index < edge.points.length - 1; index++) {
-        const a = edge.points[index]!;
-        const b = edge.points[index + 1]!;
-        if (Math.abs(a.y - b.y) > 0.01) continue;
-        const minX = Math.min(a.x, b.x);
-        const maxX = Math.max(a.x, b.x);
-        if (maxX < card.x || minX > card.x + card.w) continue;
-        if (a.y > card.y && a.y < card.y + card.h) clearCorridors = false;
-      }
-    }
-  }
-}
-check("jump corridors avoid intermediate cards", clearCorridors);
+check("jump corridors avoid intermediate cards", corridorsClear(layout));
 
 // Three jumps across the same columns must use separate rows and riser lanes.
 {
@@ -371,25 +341,9 @@ check("jump corridors avoid intermediate cards", clearCorridors);
   const probe = layoutMap(probeGraph);
   const probeJumps = probe.edges.filter((edge) => edge.jump);
   const probeOverlaps = segmentOverlaps(probe);
-  let probeClear = true;
-  for (const edge of probeJumps) {
-    for (let layer = edge.fromLayer + 1; layer < edge.toLayer; layer++) {
-      for (const card of probe.layers[layer] ?? []) {
-        for (let index = 1; index < edge.points.length - 1; index++) {
-          const a = edge.points[index]!;
-          const b = edge.points[index + 1]!;
-          if (Math.abs(a.y - b.y) > 0.01) continue;
-          const minX = Math.min(a.x, b.x);
-          const maxX = Math.max(a.x, b.x);
-          if (maxX < card.x || minX > card.x + card.w) continue;
-          if (a.y > card.y && a.y < card.y + card.h) probeClear = false;
-        }
-      }
-    }
-  }
   check("the probe graph routes three jump wires", probeJumps.length === 3);
   check("three-jump probe: no two jump wires share a horizontal segment or vertical riser", probeOverlaps.length === 0);
-  check("three-jump probe: jump corridors still avoid intermediate cards", probeClear);
+  check("three-jump probe: jump corridors still avoid intermediate cards", corridorsClear(probe));
   check("the sample map has no overlapping jump wire segments", segmentOverlaps(layout).length === 0);
 }
 
@@ -532,19 +486,31 @@ check("edge paths and arrowheads are finite and aimed at the target", pathsValid
     ],
   };
   const denseLayout = layoutMap(dense);
-  let denseClear = true;
-  for (const edge of denseLayout.edges) {
-    if (!edge.jump) continue;
-    for (let layer = edge.fromLayer + 1; layer < edge.toLayer; layer++) {
-      for (const card of denseLayout.layers[layer] ?? []) {
-        for (const point of edge.points) {
-          if (point.x > card.x && point.x < card.x + card.w && point.y > card.y && point.y < card.y + card.h) denseClear = false;
-        }
-      }
-    }
-  }
-  check("a dense map routes every jump through a clear row", denseLayout.edges.some((e) => e.jump) && denseClear);
+  check("a dense map routes every jump through a clear row", denseLayout.edges.some((e) => e.jump) && corridorsClear(denseLayout));
   check("a dense map has no overlapping jump wire segments", segmentOverlaps(denseLayout).length === 0);
+}
+
+// Exhausted preferred lanes: 36 long jumps share the gaps, more than the five-point
+// lanes can hold, so the router has to add risers and corridor lanes instead of falling
+// back to an overlapping wire.
+{
+  const count = 36;
+  const exhaustedGraph: MapGraph = {
+    id: "gh:100",
+    title: "Exhausted lanes",
+    warnings: [],
+    tickets: [
+      ticket(100, "Exhausted lanes", { type: "map" }),
+      ...Array.from({ length: count }, (_, index) => ticket(2 + index, `Source ${index}`)),
+      ...Array.from({ length: count }, (_, index) => ticket(40 + index, `Middle ${index}`, { blockedBy: [`gh:${2 + index}`] })),
+      ...Array.from({ length: count }, (_, index) => ticket(80 + index, `Target ${index}`, { blockedBy: [`gh:${2 + index}`, `gh:${40 + index}`] })),
+    ],
+  };
+  const exhausted = layoutMap(exhaustedGraph);
+  const exhaustedJumps = exhausted.edges.filter((edge) => edge.jump);
+  check(`the exhausted-lane fixture routes its long jumps (${exhaustedJumps.length})`, exhaustedJumps.length >= 30);
+  check("exhausted-lane jumps keep separate horizontal runs and vertical risers", segmentOverlaps(exhausted).length === 0);
+  check("exhausted-lane jump corridors still avoid intermediate cards", corridorsClear(exhausted));
 }
 
 // Navigation moves along the geometry in each direction, with exact expected ids.

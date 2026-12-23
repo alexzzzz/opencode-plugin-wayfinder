@@ -17,6 +17,7 @@ import { REFRESH_MS } from "../gui/core/refresh.ts";
 import {
   createPanelControllers,
   createPanelLifecycle,
+  refreshPanel,
   type MapKeyEvent,
   type PanelController,
   type PanelLifecycle,
@@ -27,11 +28,10 @@ import { DRAG_CELLS, pressAt, resolveClick, type Click, type Press } from "./cli
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
 import {
-  inLegend,
-  paintingFor as paintingFromCache,
+  clearRenderCache,
+  onChrome,
   viewOptions,
   type Painting,
-  type PaintingCache,
   type ResolvedView,
   type ViewOptions,
 } from "./render.ts";
@@ -90,12 +90,6 @@ const controllers = createPanelControllers({
   onChange: () => repaint?.(),
 });
 
-/**
- * Painting caches kept per controller: the displayed frame and a prepared selection
- * target belong to that session's panel, so one session never reuses another's painting.
- */
-const paintCaches = new WeakMap<PanelController, PaintingCache>();
-
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
 }
@@ -151,14 +145,7 @@ function mapOptions(controller: PanelController): ResolvedView | undefined {
  * naming blocks that no longer exist.
  */
 function paintingFor(controller: PanelController, options: ViewOptions): Painting {
-  const list = controller.tickets();
-  let cache = paintCaches.get(controller);
-  if (!cache) {
-    cache = {};
-    paintCaches.set(controller, cache);
-  }
-  cache.displayed = controller.painted();
-  return paintingFromCache(cache, list, options);
+  return controller.painting(options);
 }
 
 /** The painting a screen point lands on, and the point in that painting's own cells. */
@@ -249,8 +236,8 @@ function clearPanelState(): PanelController | undefined {
 /** Releases one controller's session state and its cached paintings. */
 function closeController(controller: PanelController | undefined) {
   if (!controller) return;
-  paintCaches.delete(controller);
   controllers.close(controller.panel);
+  clearRenderCache();
 }
 
 function closePanel() {
@@ -293,7 +280,7 @@ function onWheel(
   event.stopPropagation?.();
   debug(`scroll ${direction} at ${event.x},${event.y}`);
   const here = viewAt(controller, { x: event.x, y: event.y });
-  if (here && inLegend(here.painting, here.x, here.y)) return;
+  if (here && onChrome(here.painting, here.x, here.y)) return;
   const result = readScroll(wheelState, { x: event.x, y: event.y, direction }, Date.now());
   wheelState = result.state;
   cancelWheel();
@@ -334,7 +321,7 @@ function zoomView(painting: Painting, steps: number): ViewOptions | undefined {
 /** A wheel notch or a finger's pan at a screen point: the painting decides, the panel stores. */
 function wheelAt(controller: PanelController, point: { x: number; y: number }, steps: number) {
   const view = viewAt(controller, point);
-  if (view && inLegend(view.painting, view.x, view.y)) return;
+  if (view && onChrome(view.painting, view.x, view.y)) return;
   if (!view) {
     // No picture yet: the zoom still moves, so the first frame opens at the new level.
     controller.setZoom(stepZoom(controller.zoom(), steps));
@@ -371,7 +358,7 @@ function runMapKey(name: string) {
       openSelected(controller);
       return;
     case "r":
-      void controller.refresh();
+      void refreshPanel(controller, cwd());
       return;
     case "q":
     case "escape":
@@ -422,6 +409,11 @@ function buildFrame(
   return { cells: toCells(painting.cells, painting.roles), painting };
 }
 
+/** Whether a mounted panel's cleanup keeps its controller (a remount will reclaim it). */
+function mountedCleanupAction(released: boolean, stillOpen: boolean): "keep" | "forget" {
+  return released && stillOpen ? "keep" : "forget";
+}
+
 function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number; controller: PanelController }) {
   const controller = props.controller;
   let release: (() => boolean) | undefined;
@@ -453,7 +445,8 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number; 
     if (released && active === controller) clearPanelState();
     const open = context?.ui.panel.current();
     const stillOpen = open?.name === NAME && open.sessionID === controller.panel;
-    if (!(released && stillOpen)) {
+    const action = mountedCleanupAction(released, stillOpen);
+    if (action === "forget") {
       // Fullscreen toggles remount the slot, so let a replacement mount claim the
       // controller first; a host-side close or session switch leaves it unclaimed and
       // releases the old session's state without touching the new panel.
@@ -481,9 +474,9 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number; 
       props.input.focus();
       const left = event.button === undefined || event.button === 0;
       const view = viewAt(controller, event);
-      // The legend card is chrome: a press on it starts no pan, selects nothing, opens
-      // nothing and clears nothing.
-      if (view && inLegend(view.painting, view.x, view.y)) {
+      // The legend card and the panel chrome rows start no pan, select nothing, open
+      // nothing and clear nothing.
+      if (view && onChrome(view.painting, view.x, view.y)) {
         drag = undefined;
         press = left ? { ...pressAt(view.painting, view.x, view.y), x: event.x, y: event.y } : undefined;
         return;
@@ -596,7 +589,7 @@ export default {
       },
       onKey: (name) => runMapKey(name),
       onRefresh: () => {
-        if (panelInput && active) void active.refresh();
+        if (panelInput && active) void refreshPanel(active, cwd());
       },
     });
     lifecycle = instance;
@@ -652,8 +645,7 @@ export default {
                 // left, or cleared, is not a decision about this one, so the controller is
                 // cleared before the refresh seeds the new frontier.
                 controller.open();
-                paintCaches.delete(controller);
-                void controller.refresh();
+                void refreshPanel(controller, cwd());
                 repaint?.();
               },
             },

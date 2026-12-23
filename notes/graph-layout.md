@@ -20,7 +20,7 @@ them too; the desktop card and wire geometry is in `gui/core/map-layout.ts` and 
 | `src/grid.ts` | Cell grid with box-drawing glyph merge, display-width text and line runs, clipping, wrapping, rows and cell roles. The grid keeps one entry per terminal column, with an empty continuation cell after a wide glyph. |
 | `src/paint.ts` | Host-agnostic panel paint: writes the cell grid to a paint sink as one whole grapheme cluster per non-continuation cell at its grid column, preserving each cell's colours. |
 | `src/legend.ts` | Legend card: plans its rows for the panel height and draws the key in the bottom-right corner. |
-| `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, one rectangle per ticket, the layout, its offset, its map area, and the view it was built for. |
+| `src/render.ts` | Sizes, lays out and paints the picture at every zoom: wires, arrows, references, mark and box levels, header, footer, warning row and legend. Box widths measure titles by display columns. Caches the laid-out scene and each selection's map layer, so panning offsets the cached layer and hit rectangles rather than repainting the wires and boxes. Returns the painting: rows, the one-column-per-cell `cells` grid and roles, clipped rectangles for painted tickets only (header, warning, footer and rows past the map area are chrome), the layout, its offset, its map area, and the view it was built for. |
 | `src/map.ts` | The map model (`MapGraph`) and the ticket warning formatter (`ticketWarning`). |
 | `src/source/github.ts` | TUI GitHub source adapter: runs the shared `gh` load sequence through Bun; the pure parser lives in `gui/core/github.ts`. |
 | `src/view.ts` | Pure view maths: selection compensation and zooming around a pointer, with no Solid or plugin state. |
@@ -31,7 +31,8 @@ them too; the desktop card and wire geometry is in `gui/core/map-layout.ts` and 
 | `src/nav.ts` | Arrow-key navigation over the geometry on screen. |
 | `src/click.ts` | Click, double-click and pan state machine. |
 | `src/palette.ts` | Maps cell roles to host theme colours. |
-| `src/tui.tsx` | The plugin panel: state signals, refresh timer, mouse, keyboard and wheel handling, and the frame painted through the panel box's `renderAfter` hook via `paintCells` into the host buffer's `drawText`, one whole cluster per cell. |
+| `src/controller.ts` | Per-session terminal panel state — snapshot, in-flight load, selection and picked state, pan, zoom, painting cache — plus the panel lifecycle: one key listener and one refresh timer bound to the live focused panel, released on close, slot replacement or disposal. A refresh follows the current directory and discards results from an old directory. |
+| `src/tui.tsx` | The plugin panel: host slot and open-command wiring, mouse, keyboard and wheel dispatch, and the frame painted through the panel box's `renderAfter` hook via `paintCells` into the host buffer's `drawText`, one whole cluster per cell. Session state, the painting cache, keys and timer are owned by `src/controller.ts`. |
 | `scripts/prototype.ts` | A synthetic 40-ticket map, written as six frames at the two panel sizes, 80×30 and 150×45. |
 
 The layout, grid, paint, legend and renderer are renderer-agnostic on purpose: `src/tui.tsx`
@@ -175,7 +176,9 @@ start at the first ticket and the picture is only the dependencies.
   the `selected` and `map` rows before it drops a status, then drops the card entirely rather than
   squeeze the map. A check that reads the map must skip the card's cells: the map is pannable, so a
   ticket behind the card is off the visible map rather than truncated. Warnings share the warning row
-  to the left of the card.
+  to the left of the card. Clicks, drags and wheel events on the header, clear row, warning row,
+  footer, legend and clipped overflow rows act as chrome: they name no ticket, clear nothing and do
+  not zoom or pan.
 - Boxes erase their own interior before their title is drawn, which is what keeps edges from showing
   through a node (the quirk recorded in #2).
 
