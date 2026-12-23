@@ -88,7 +88,7 @@ both light and dark mode.
 
 ## Install
 
-The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`.
+The package is distributed through a private npm registry, not the public npm registry. With registry access configured:
 
 ```sh
 opencode plugin add @alexzzzz/opencode-wayfinder-plugin
