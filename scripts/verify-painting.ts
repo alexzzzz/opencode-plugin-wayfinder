@@ -110,9 +110,13 @@ for (const [width, height] of sizes) {
     const options = { width, height, title: "painting check", selected: "gh:103", zoom };
     const sized = paintMap(graph, options);
     const label = `${width}x${height}@${zoom}x`;
-    if (sized.hits.length !== graph.length) {
+    const painted = sized.layout.nodes.filter((node) => {
+      const top = node.y + sized.dy;
+      return top + node.h > 2 && top < 2 + sized.area;
+    }).length;
+    if (sized.hits.length !== painted) {
       problems.count++;
-      missing.push(`${label} ${sized.hits.length} of ${graph.length} rectangles`);
+      missing.push(`${label} ${sized.hits.length} of ${painted} painted rectangles`);
       continue;
     }
 
@@ -217,6 +221,93 @@ check(
   problems.legend === 0 && legendCells > 0,
 );
 check(`the sweep covers a ticket hidden under the legend (${hiddenUnderLegend} cells)`, hiddenUnderLegend > 0);
+
+// Hits are clipped to the rows the map actually paints: nothing on the header or
+// clear row above the map, the warning and footer rows, or the clipped overflow past
+// the map limit may name a ticket or pin one. A box that runs past the map limit keeps
+// a rectangle only for the rows it painted, and panning never moves that boundary.
+const chromeChecks = [
+  { width: 60, height: 20, zoom: 1, panX: 0, panY: 0 },
+  { width: 80, height: 30, zoom: 2, panX: 0, panY: 0 },
+  { width: 100, height: 24, zoom: 1, panX: 3, panY: 0 },
+  { width: 120, height: 32, zoom: 0.75, panX: -4, panY: 0 },
+  { width: 80, height: 20, zoom: 1, panX: 0, panY: 5 },
+  { width: 80, height: 20, zoom: 1, panX: 0, panY: -5 },
+  { width: 80, height: 20, zoom: 1, panX: 0, panY: -100 },
+  { width: 80, height: 20, zoom: 1, panX: 0, panY: 100 },
+];
+const chromeLeaks: string[] = [];
+const hitBounds: string[] = [];
+const clippedHits: string[] = [];
+const paintedClips: string[] = [];
+let clippedBoxes = 0;
+let paintedClipCells = 0;
+for (const probe of chromeChecks) {
+  const options = { width: probe.width, height: probe.height, title: "chrome check", selected: "gh:103", zoom: probe.zoom, panX: probe.panX, panY: probe.panY };
+  const sized = paintMap(graph, options);
+  const label = `${probe.width}x${probe.height}@${probe.zoom}x pan ${probe.panX},${probe.panY}`;
+  const mapBottom = 2 + sized.area;
+  const hitsById = new Map(sized.hits.map((hit) => [hit.id, hit]));
+  for (const node of sized.layout.nodes) {
+    const fullTop = node.y + sized.dy;
+    const fullBottom = fullTop + node.h;
+    const top = Math.max(2, fullTop);
+    const bottom = Math.min(mapBottom, fullBottom);
+    const hit = hitsById.get(node.id);
+    if (bottom <= top) {
+      if (hit) hitBounds.push(`${label} ${node.id} has a hit for unpainted rows ${fullTop}..${fullBottom - 1}`);
+      continue;
+    }
+    if (!hit) {
+      hitBounds.push(`${label} ${node.id} has no hit for painted rows ${top}..${bottom - 1}`);
+      continue;
+    }
+    if (hit.y !== top || hit.y + hit.h !== bottom || !(hit.w > 0)) {
+      hitBounds.push(`${label} ${hit.id} hit rows ${hit.y}..${hit.y + hit.h - 1}, want ${top}..${bottom - 1}`);
+    }
+    if (fullBottom > mapBottom) {
+      clippedBoxes++;
+      if (hit.y + hit.h !== mapBottom) {
+        clippedHits.push(`${label} ${hit.id} hit rows ${hit.y}..${hit.y + hit.h - 1}, full ${fullTop}..${fullBottom - 1}, limit ${mapBottom}`);
+      }
+    }
+  }
+  for (let y = 0; y < probe.height; y++) {
+    if (y >= 2 && y < mapBottom) continue;
+    for (let x = 0; x < probe.width; x++) {
+      const got = ticketAt(sized, x, y);
+      const pin = pinInPainting(sized, x, y);
+      if (got !== undefined || pin !== undefined) {
+        chromeLeaks.push(`${label} ${x},${y} resolves to ${got ?? "none"}/${pin?.id ?? "none"}`);
+      }
+    }
+  }
+  // A clipped box keeps a target for whatever part of it is painted on the panel.
+  for (const hit of sized.hits) {
+    const node = sized.layout.byId.get(hit.id);
+    if (!node) continue;
+    const fullBottom = node.y + sized.dy + node.h;
+    if (fullBottom <= mapBottom) continue;
+    let found = false;
+    for (let y = hit.y; y < hit.y + hit.h && !found; y++) {
+      for (let x = Math.max(0, hit.x); x < Math.min(probe.width, hit.x + hit.w); x++) {
+        if (inLegend(sized, x, y)) continue;
+        if (ticketAt(sized, x, y) === hit.id) {
+          paintedClipCells++;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (!found && hit.x < probe.width && hit.x + hit.w > 0) {
+      paintedClips.push(`${label} ${hit.id} has no painted cell resolving to it`);
+    }
+  }
+}
+check(`every hit stays in the painted map rows (${hitBounds.slice(0, 2).join("; ") || `${chromeChecks.length} views`})`, hitBounds.length === 0);
+check(`a box clipped at the map limit has no hit on unpainted rows (${clippedHits.slice(0, 2).join("; ") || `${clippedBoxes} clipped boxes`})`, clippedHits.length === 0 && clippedBoxes > 0);
+check(`a clipped box keeps a target for its painted rows (${paintedClips.slice(0, 2).join("; ") || `${paintedClipCells} visible cells`})`, paintedClips.length === 0 && paintedClipCells > 0);
+check(`no chrome row or clipped overflow resolves to a ticket or pin (${chromeLeaks.slice(0, 3).join("; ") || "clean"})`, chromeLeaks.length === 0);
 
 // The map area ends above the warning row: a box whose bottom border lies in the map
 // area keeps that border painted, the header's cut marker agrees with the row the map

@@ -53,7 +53,7 @@ const selected = "gh:101";
 const view: ViewOptions = { width: 120, height: 40, title: "drag cache check", selected, zoom: 1 };
 
 const beforeFirst = layoutCallCount();
-const first = paintMap(fixture, view);
+paintMap(fixture, view);
 const afterFirst = layoutCallCount();
 check(
   `the dense ${fixture.length}-ticket fixture lays out once on the first paint (got ${afterFirst - beforeFirst} calls)`,
@@ -93,20 +93,41 @@ check(
   layoutCallCount() === afterFirst,
 );
 
+// Layout cache keys: a changed zoom, height or ticket list lays out once; panning within
+// the new key reuses that one layout. The small map keeps the key checks quick.
+const small: Ticket[] = [
+  { id: "t1", title: "Map of the shell", type: "map", status: "open", blockedBy: [] },
+  ticket("t2", "Layout cache", "task"),
+  ticket("t3", "Pan the picture", "task", ["t2"]),
+  ticket("t4", "Drag the pointer", "task", ["t2"]),
+  ticket("t5", "Selection target", "task", ["t3", "t4"]),
+];
+const smallView: ViewOptions = { width: 80, height: 30, title: "key check", selected: "t2", zoom: 1 };
+
+const keyStart = layoutCallCount();
+const smallFirst = paintMap(small, smallView);
+paintMap(small, { ...smallView, panX: 3, panY: 1 });
+paintMap(small, { ...smallView, selected: "t5" });
+check(
+  `the small map lays out once for its first view and pans (got ${layoutCallCount() - keyStart} calls)`,
+  layoutCallCount() - keyStart === 1,
+);
+
 // The painted cells and hit targets shift with the pan offset: no content stays behind and
-// no hit rectangle drifts from its block.
+// no hit rectangle drifts from its block. The small map fits the panel, so no ticket is
+// clipped by the map rows and every hit is visible in both views.
 const shiftX = 6;
 const shiftY = 3;
-const shifted = paintMap(fixture, { ...view, panX: shiftX, panY: shiftY });
-const deltaX = shifted.dx - first.dx;
-const deltaY = shifted.dy - first.dy;
+const shifted = paintMap(small, { ...smallView, panX: shiftX, panY: shiftY });
+const deltaX = shifted.dx - smallFirst.dx;
+const deltaY = shifted.dy - smallFirst.dy;
 check(
   `a pan of ${shiftX},${shiftY} moves the map offset by those cells (got ${deltaX},${deltaY})`,
   deltaX === shiftX && deltaY === shiftY,
 );
 
 const hitProblems: string[] = [];
-for (const left of first.hits) {
+for (const left of smallFirst.hits) {
   const right = shifted.hits.find((hit) => hit.id === left.id);
   if (!right) {
     hitProblems.push(`${left.id} lost its hit`);
@@ -124,21 +145,21 @@ for (const left of first.hits) {
   }
 }
 check(
-  `hit targets shift with the pan (${first.hits.length} targets; ${hitProblems.slice(0, 3).join("; ") || "clean"})`,
-  first.hits.length === fixture.length && hitProblems.length === 0,
+  `hit targets shift with the pan (${smallFirst.hits.length} targets; ${hitProblems.slice(0, 3).join("; ") || "clean"})`,
+  smallFirst.hits.length === small.length && hitProblems.length === 0,
 );
 
 const cellProblems: string[] = [];
 let compared = 0;
 const mapTop = 2;
-const mapBottom = mapTop + first.area - 1;
+const mapBottom = mapTop + smallFirst.area - 1;
 for (let y = mapTop; y + deltaY <= mapBottom; y++) {
-  for (let x = 0; x + deltaX < view.width; x++) {
+  for (let x = 0; x + deltaX < smallView.width; x++) {
     const nx = x + deltaX;
     const ny = y + deltaY;
-    if (inLegend(first, x, y) || inLegend(shifted, nx, ny)) continue;
+    if (inLegend(smallFirst, x, y) || inLegend(shifted, nx, ny)) continue;
     compared++;
-    if (first.cells[y]?.[x] !== shifted.cells[ny]?.[nx] || first.roles[y]?.[x] !== shifted.roles[ny]?.[nx]) {
+    if (smallFirst.cells[y]?.[x] !== shifted.cells[ny]?.[nx] || smallFirst.roles[y]?.[x] !== shifted.roles[ny]?.[nx]) {
       cellProblems.push(`${x},${y} -> ${nx},${ny}`);
     }
   }
@@ -146,26 +167,6 @@ for (let y = mapTop; y + deltaY <= mapBottom; y++) {
 check(
   `painted map cells translate with the pan (${compared} cells; ${cellProblems.slice(0, 3).join("; ") || "clean"})`,
   compared > 0 && cellProblems.length === 0,
-);
-
-// Layout cache keys: a changed zoom, height or ticket list lays out once; panning within
-// the new key reuses that one layout. The small map keeps the key checks quick.
-const small: Ticket[] = [
-  { id: "t1", title: "Map of the shell", type: "map", status: "open", blockedBy: [] },
-  ticket("t2", "Layout cache", "task"),
-  ticket("t3", "Pan the picture", "task", ["t2"]),
-  ticket("t4", "Drag the pointer", "task", ["t2"]),
-  ticket("t5", "Selection target", "task", ["t3", "t4"]),
-];
-const smallView: ViewOptions = { width: 80, height: 30, title: "key check", selected: "t2", zoom: 1 };
-
-const keyStart = layoutCallCount();
-paintMap(small, smallView);
-paintMap(small, { ...smallView, panX: 3, panY: 1 });
-paintMap(small, { ...smallView, selected: "t5" });
-check(
-  `the small map lays out once for its first view and pans (got ${layoutCallCount() - keyStart} calls)`,
-  layoutCallCount() - keyStart === 1,
 );
 
 const zoomStart = layoutCallCount();
