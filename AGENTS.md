@@ -30,7 +30,9 @@ the painted/clipped facts checks read instead of recomputing the clip.
 The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`. Pushing `main`
 publishes it through the tracked `.githooks/pre-push` hook (enabled by `prepare`, or run
 `git config core.hooksPath .githooks` once): it refuses uncommitted tracked changes and
-skips branches, tags, and up-to-date pushes. If the local version is unpublished, it publishes
+untracked files that `npm pack` would include, including gitignored files, except gitignored files
+under `publishGenerated` paths (`dist`), which the publish check rebuilds, and skips branches,
+tags, and up-to-date pushes. If the local version is unpublished, it publishes
 and the push continues; if the version is already published, `scripts/publish-registry.mjs`
 picks the first version not already published, bumping by the requested kind (default patch),
 the hook commits `chore: release <version>`, and the push stops, so run `git push` again.
@@ -39,7 +41,7 @@ host. To publish manually instead, run `bun run publish:registry`, commit the bu
 manifests (including `gui/plugin.toml`), and push with `git push --no-verify`.
 
 Every change to the plugin is published and installed. After pushing `main`, run
-`opencode plugin update @alexzzzz/opencode-wayfinder-plugin` and `opencode plugin check`;
+`opencode plugin update wayfinder` and `opencode plugin check`;
 the host loads the published package from the registry, never a local copy. A change that is
 not published and updated is not done.
 

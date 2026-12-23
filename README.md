@@ -98,7 +98,7 @@ Or keep `@alexzzzz/opencode-wayfinder-plugin@latest` in the `plugins` array of
 `~/.config/opencode/opencode.jsonc`.
 
 The package exports a no-op server entry so the server lists it; `/plugins` can then check and update the
-whole package with `opencode plugin update`. Restart the TUI, open a session, and run `/wayfinder`. The
+whole package with `opencode plugin update wayfinder`. Restart the TUI, open a session, and run `/wayfinder`. The
 command needs a session route: from the start screen it says so instead of opening.
 
 ### OpenCode Desktop

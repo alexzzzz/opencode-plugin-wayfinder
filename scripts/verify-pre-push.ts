@@ -1,7 +1,8 @@
 /**
  * Checks the pre-push auto-publish hook against throwaway repositories and bare remotes:
- * - an untracked file under each packaged path refuses the push before the publisher runs, naming it;
- * - an untracked file under a packaged path that is also gitignored is still refused;
+ * - an untracked file under each packaged source path refuses the push before the publisher runs, naming it;
+ * - a gitignored file under a packaged path outside publishGenerated is still refused;
+ * - gitignored generated distribution files under publishGenerated are allowed;
  * - a committed tree with an untracked file outside packaged paths reaches the publisher and pushes;
  * - a clean committed tree reaches the publisher and pushes.
  */
@@ -72,6 +73,7 @@ const createFixture = (): Fixture => {
         name: "@wayfinder-test/hook-fixture",
         version: "1.0.0",
         files: ["dist", "src", "gui", "README.md"],
+        publishGenerated: ["dist"],
         scripts: { "publish:registry": "node scripts/publish-registry.mjs" },
       },
       null,
@@ -107,11 +109,10 @@ const writeRepoFile = (fixture: Fixture, relativePath: string, content: string) 
   writeFileSync(fullPath, content);
 };
 
-// Untracked files under each packaged path refuse the push before publish.
+// Untracked files under each packaged source path refuse the push before publish.
 for (const [label, relativePath, content] of [
   ["source", "src/untracked.ts", "export const untracked = true;\n"],
   ["GUI", "gui/untracked.ts", "export {};\n"],
-  ["distribution", "dist/untracked.js", "console.log('untracked');\n"],
 ] as const) {
   const fixture = createFixture();
   try {
@@ -135,23 +136,48 @@ for (const [label, relativePath, content] of [
   }
 }
 
-// A gitignored file under a packaged path is still packed by npm, so the hook refuses it too.
+// A gitignored file under a packaged path outside publishGenerated is still packed by npm, so the hook refuses it.
 {
   const fixture = createFixture();
   try {
-    writeRepoFile(fixture, "dist/generated log.log", "ignored by git but packed\n");
+    writeRepoFile(fixture, "src/generated.log", "ignored by git but packed\n");
     const result = push(fixture);
     check(
-      `a gitignored untracked distribution file refuses the push to main (got status ${result.status})`,
+      `a gitignored untracked source file refuses the push to main (got status ${result.status})`,
       result.status !== 0,
     );
     check(
-      "the refusal names the gitignored distribution path",
-      result.output.includes("dist/generated log.log"),
+      "the refusal names the gitignored source path",
+      result.output.includes("src/generated.log"),
     );
     check(
-      "no publisher runs for a gitignored distribution file",
+      "no publisher runs for a gitignored source file",
       !existsSync(join(fixture.repo, ".publish-ran")),
+    );
+  } finally {
+    fixture.cleanup();
+  }
+}
+
+// Gitignored generated distribution files are rebuilt by the publish check, so the hook allows them.
+{
+  const fixture = createFixture();
+  try {
+    const head = mustGit(fixture.repo, ["rev-parse", "HEAD"]);
+    writeRepoFile(fixture, "dist/tui.js", "console.log('generated');\n");
+    writeRepoFile(fixture, "dist/generated log.log", "ignored generated output\n");
+    const result = push(fixture);
+    check(
+      `ignored generated distribution files push main (got status ${result.status})`,
+      result.status === 0,
+    );
+    check(
+      "ignored generated distribution files reach the publisher",
+      existsSync(join(fixture.repo, ".publish-ran")),
+    );
+    check(
+      "the bare remote receives main with ignored generated distribution files",
+      remoteMain(fixture).startsWith(`${head}\trefs/heads/main`),
     );
   } finally {
     fixture.cleanup();

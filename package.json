@@ -21,6 +21,9 @@
     "gui",
     "README.md"
   ],
+  "publishGenerated": [
+    "dist"
+  ],
   "scripts": {
     "prepare": "node -e \"try{require('node:child_process').execFileSync('git',['config','core.hooksPath','.githooks'],{stdio:'ignore'})}catch{}\"",
     "build": "bun run build.mjs && tsc -p tsconfig.build.json",
