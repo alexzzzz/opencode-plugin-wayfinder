@@ -333,14 +333,56 @@ function boxLayout(tickets: Ticket[], zoom: number, height: number): Layout {
   return layoutGraph(tickets, { nodeW, nodeH: 3, rowGap, heightOf, minColGap: Math.max(4, Math.round(3 * zoom)) });
 }
 
-function scene(tickets: Ticket[], options: ViewOptions) {
+/** How many graph layouts the renderer has actually built; cached views reuse one. */
+let layoutCalls = 0;
+
+/** Number of times the renderer ran the graph layout, read by the drag-cost check. */
+export function layoutCallCount(): number {
+  return layoutCalls;
+}
+
+/** One laid-out scene: the geometry plus the resolved zoom and map area it was built for. */
+interface Scene {
+  readonly zoom: number;
+  readonly boxed: boolean;
+  readonly layout: Layout;
+  readonly area: number;
+}
+
+/**
+ * The last laid-out scene, keyed by ticket list identity, zoom and panel height. Those are
+ * the only inputs to the layout: pan, selection, warnings and error move or decorate the
+ * picture without changing where a ticket or wire sits, so a drag only repaints the frame
+ * around the cached geometry.
+ */
+let cachedScene:
+  | { readonly tickets: Ticket[]; readonly zoom: number; readonly height: number; readonly scene: Scene }
+  | undefined;
+
+function laidOut(tickets: Ticket[], options: ViewOptions): Scene {
   const zoom = options.zoom ?? DEFAULT_ZOOM;
+  if (
+    cachedScene &&
+    cachedScene.tickets === tickets &&
+    cachedScene.zoom === zoom &&
+    cachedScene.height === options.height
+  ) {
+    return cachedScene.scene;
+  }
   const boxed = zoom >= BOX_ZOOM;
   const area = mapArea(options.height);
   const layout = boxed ? boxLayout(tickets, zoom, area) : glyphLayout(tickets, zoom);
+  layoutCalls++;
+  const built: Scene = { zoom, boxed, layout, area };
+  cachedScene = { tickets, zoom, height: options.height, scene: built };
+  return built;
+}
+
+function scene(tickets: Ticket[], options: ViewOptions) {
+  const base = laidOut(tickets, options);
   // The map is placed inside its own rows; the panel's last rows belong to the legend.
-  const { dx, dy } = viewOffsets(layout, options.selected, { ...options, height: area + 3 }, 2);
-  return { zoom, boxed, layout, dx, dy, area };
+  const { dx, dy } = viewOffsets(base.layout, options.selected, { ...options, height: base.area + 3 }, 2);
+  return { ...base, dx, dy };
 }
 
 /**
@@ -500,6 +542,30 @@ export function canReuse(
 ): boolean {
   if (!cached) return false;
   return cached.tickets === tickets && sameView(cached.painting.options, view);
+}
+
+/**
+ * The paintings a panel keeps between frames: the one on screen and the one prepared for
+ * a view the panel is about to show. Selection compensation computes the target painting
+ * before it knows the compensated pan, and the next frame for that same view reuses it
+ * rather than painting the target twice.
+ */
+export interface PaintingCache {
+  /** The painting last handed to the screen. */
+  displayed?: CachedPainting;
+  /** A painting prepared for a view that has not been displayed yet. */
+  prepared?: CachedPainting;
+}
+
+/** The painting for a view, reusing the displayed or prepared one when it still applies. */
+export function paintingFor(cache: PaintingCache, tickets: Ticket[], view: ViewOptions): Painting {
+  const displayed = cache.displayed;
+  if (displayed && canReuse(displayed, tickets, view)) return displayed.painting;
+  const prepared = cache.prepared;
+  if (prepared && canReuse(prepared, tickets, view)) return prepared.painting;
+  const painting = paintMap(tickets, view);
+  cache.prepared = { painting, tickets };
+  return painting;
 }
 
 export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {

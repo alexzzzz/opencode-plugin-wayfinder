@@ -27,11 +27,11 @@ import { DRAG_CELLS, pressAt, resolveClick, type Click, type Press } from "./cli
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
 import {
-  canReuse,
   inLegend,
-  paintMap,
+  paintingFor as paintingFromCache,
   viewOptions,
   type Painting,
+  type PaintingCache,
   type ResolvedView,
   type ViewOptions,
 } from "./render.ts";
@@ -90,6 +90,12 @@ const controllers = createPanelControllers({
   onChange: () => repaint?.(),
 });
 
+/**
+ * Painting caches kept per controller: the displayed frame and a prepared selection
+ * target belong to that session's panel, so one session never reuses another's painting.
+ */
+const paintCaches = new WeakMap<PanelController, PaintingCache>();
+
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
 }
@@ -139,15 +145,20 @@ function mapOptions(controller: PanelController): ResolvedView | undefined {
 
 /**
  * The painting for a view: the panel's own last painting when it still answers for this
- * view, a fresh one otherwise. `canReuse` holds the whole test, including whether the
- * tickets are the ones the painting drew, so a refresh costs one layout pass instead of a
- * picture naming blocks that no longer exist.
+ * view, the target painting prepared by selection compensation when it matches, or a fresh
+ * one otherwise. `canReuse` holds the whole test, including whether the tickets the
+ * painting drew are the same list, so a refresh costs one layout pass instead of a picture
+ * naming blocks that no longer exist.
  */
 function paintingFor(controller: PanelController, options: ViewOptions): Painting {
   const list = controller.tickets();
-  const cached = controller.painted();
-  if (cached && canReuse(cached, list, options)) return cached.painting;
-  return paintMap(list, options);
+  let cache = paintCaches.get(controller);
+  if (!cache) {
+    cache = {};
+    paintCaches.set(controller, cache);
+  }
+  cache.displayed = controller.painted();
+  return paintingFromCache(cache, list, options);
 }
 
 /** The painting a screen point lands on, and the point in that painting's own cells. */
@@ -235,10 +246,16 @@ function clearPanelState(): PanelController | undefined {
   return controller;
 }
 
+/** Releases one controller's session state and its cached paintings. */
+function closeController(controller: PanelController | undefined) {
+  if (!controller) return;
+  paintCaches.delete(controller);
+  controllers.close(controller.panel);
+}
+
 function closePanel() {
   lifecycle?.release();
-  const controller = clearPanelState();
-  if (controller) controllers.close(controller.panel);
+  closeController(clearPanelState());
   context?.ui.panel.close();
   repaint?.();
 }
@@ -442,7 +459,7 @@ function Panel(props: { input: PanelInput; ctx: Plugin.Context; height: number; 
       // releases the old session's state without touching the new panel.
       queueMicrotask(() => {
         if (active === controller) return;
-        controllers.close(controller.panel);
+        closeController(controller);
       });
     }
     if (released) repaint?.();
@@ -591,8 +608,7 @@ export default {
           // The host slot now shows another panel: release Wayfinder's keys, timer and
           // session state before the old claim's cleanup runs.
           if (instance.slot(input.name)) {
-            const controller = clearPanelState();
-            if (controller) controllers.close(controller.panel);
+            closeController(clearPanelState());
           }
           return null;
         }
@@ -636,6 +652,7 @@ export default {
                 // left, or cleared, is not a decision about this one, so the controller is
                 // cleared before the refresh seeds the new frontier.
                 controller.open();
+                paintCaches.delete(controller);
                 void controller.refresh();
                 repaint?.();
               },
@@ -652,8 +669,7 @@ export default {
       renderer.off?.("resize", syncHeight);
       instance.dispose();
       if (lifecycle === instance) lifecycle = undefined;
-      const controller = clearPanelState();
-      if (controller) controllers.close(controller.panel);
+      closeController(clearPanelState());
       repaint = undefined;
       context = undefined;
     };
