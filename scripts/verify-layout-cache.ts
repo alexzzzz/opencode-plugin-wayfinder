@@ -10,6 +10,7 @@
 import {
   inLegend,
   layoutCallCount,
+  mapPaintCount,
   paintMap,
   paintingFor,
   type PaintingCache,
@@ -76,9 +77,15 @@ const dragOffsets: Array<[number, number]> = [
   [20, 5],
   [22, 6],
 ];
+const beforeDragMaps = mapPaintCount();
 for (const [panX, panY] of dragOffsets) {
   paintMap(fixture, { ...view, panX, panY });
 }
+const afterDragMaps = mapPaintCount();
+check(
+  `drag panning offsets the cached painting instead of painting the map again (got ${afterDragMaps - beforeDragMaps} extra map paints)`,
+  afterDragMaps === beforeDragMaps,
+);
 const afterDrag = layoutCallCount();
 check(
   `${dragOffsets.length} drag paints keep the same layout (got ${afterDrag - afterFirst} extra layout calls)`,
@@ -118,7 +125,12 @@ check(
 // clipped by the map rows and every hit is visible in both views.
 const shiftX = 6;
 const shiftY = 3;
+const beforePanMaps = mapPaintCount();
 const shifted = paintMap(small, { ...smallView, panX: shiftX, panY: shiftY });
+check(
+  `a pan offsets the cached painting rather than repainting the map (got ${mapPaintCount() - beforePanMaps} extra map paints)`,
+  mapPaintCount() === beforePanMaps,
+);
 const deltaX = shifted.dx - smallFirst.dx;
 const deltaY = shifted.dy - smallFirst.dy;
 check(
@@ -238,11 +250,26 @@ const nextView: ViewOptions = {
   panX: compensated?.x ?? smallView.panX ?? 0,
   panY: compensated?.y ?? smallView.panY ?? 0,
 };
+const afterTargetMaps = mapPaintCount();
 const afterCompensation = layoutCallCount();
-paintingFor(cache, selectionFixture, nextView);
+const compensatedPainting = paintingFor(cache, selectionFixture, nextView);
+check(
+  `the compensating repaint reuses the target painting's map work (got ${mapPaintCount() - afterTargetMaps} extra map paints)`,
+  mapPaintCount() === afterTargetMaps,
+);
 check(
   `the compensating repaint reuses the layout (got ${layoutCallCount() - afterCompensation} extra)`,
   layoutCallCount() === afterCompensation,
+);
+const anchorBefore = showing.hits.find((hit) => hit.id === "t2");
+const anchorAfter = compensatedPainting.hits.find((hit) => hit.id === "t2");
+check(
+  `the compensated painting keeps the anchor block under the eye (${anchorBefore?.x},${anchorBefore?.y} -> ${anchorAfter?.x},${anchorAfter?.y})`,
+  anchorBefore !== undefined && anchorAfter !== undefined && anchorAfter.x === anchorBefore.x && anchorAfter.y === anchorBefore.y,
+);
+check(
+  "the compensated painting reports the compensated view",
+  compensatedPainting.options.selected === "t5" && compensatedPainting.options.panX === nextView.panX && compensatedPainting.options.panY === nextView.panY,
 );
 
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);

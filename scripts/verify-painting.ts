@@ -9,9 +9,10 @@
  * share a cell, and a cell outside every rectangle must name no ticket.
  */
 
-import { canReuse, inLegend, mapArea, paintMap, pinInPainting, sameView, ticketAt } from "../src/render.ts";
+import { canReuse, inLegend, inMap, mapArea, paintMap, pinInPainting, sameView, ticketAt } from "../src/render.ts";
 import { shortId } from "../src/layout.ts";
 import type { Ticket, TicketType } from "../src/layout.ts";
+import { paintingFixture } from "./painting-fixture.ts";
 
 const ticket = (id: string, title: string, type: TicketType, blockedBy: string[] = []): Ticket => ({
   id,
@@ -21,22 +22,8 @@ const ticket = (id: string, title: string, type: TicketType, blockedBy: string[]
   blockedBy,
 });
 
-// A map shaped like the real ones: a root card, a hub that feeds a fan, a dependency that
-// skips a column, and a name long enough to wrap.
-const graph: Ticket[] = [
-  { id: "gh:100", title: "Map of the new shell", type: "map", status: "open", blockedBy: [] },
-  ticket("gh:101", "Inventory of the current shell", "research"),
-  ticket("gh:102", "Tokens for two themes", "grilling", ["gh:101"]),
-  ticket("gh:103", "One shell for every page", "task", ["gh:101"]),
-  ticket("gh:104", "Discussion of the third screen", "grilling", ["gh:102"]),
-  ticket("gh:105", "Discussion of the fourth screen", "grilling", ["gh:102"]),
-  ticket("gh:106", "Discussion of the fifth screen", "grilling", ["gh:102"]),
-  ticket("gh:107", "Implementation of the third screen", "task", ["gh:103", "gh:104"]),
-  ticket("gh:108", "Implementation of the fourth screen", "task", ["gh:103", "gh:105"]),
-  ticket("gh:109", "Implementation of the fifth screen", "task", ["gh:103", "gh:106"]),
-  ticket("gh:110", "A name long enough that one line cannot hold it anywhere", "task", ["gh:107"]),
-  ticket("gh:111", "Cleanup", "task", ["gh:108", "gh:109"]),
-];
+// A map shaped like the real ones: shared with the panel check.
+const graph: Ticket[] = paintingFixture;
 
 const sizes = [
   [400, 60],
@@ -110,13 +97,15 @@ for (const [width, height] of sizes) {
     const options = { width, height, title: "painting check", selected: "gh:103", zoom };
     const sized = paintMap(graph, options);
     const label = `${width}x${height}@${zoom}x`;
-    const painted = sized.layout.nodes.filter((node) => {
-      const top = node.y + sized.dy;
-      return top + node.h > 2 && top < 2 + sized.area;
-    }).length;
-    if (sized.hits.length !== painted) {
+    const hitIds = sized.hits.map((hit) => hit.id);
+    const paintedIds = sized.painted;
+    const paintedMatches =
+      hitIds.length === paintedIds.length &&
+      hitIds.every((id, index) => id === paintedIds[index]) &&
+      paintedIds.every((id) => sized.layout.byId.has(id));
+    if (!paintedMatches) {
       problems.count++;
-      missing.push(`${label} ${sized.hits.length} of ${painted} painted rectangles`);
+      missing.push(`${label} ${sized.hits.length} hits for ${paintedIds.length} painted tickets`);
       continue;
     }
 
@@ -248,27 +237,48 @@ for (const probe of chromeChecks) {
   const label = `${probe.width}x${probe.height}@${probe.zoom}x pan ${probe.panX},${probe.panY}`;
   const mapBottom = 2 + sized.area;
   const hitsById = new Map(sized.hits.map((hit) => [hit.id, hit]));
+  const paintedIds = new Set(sized.painted);
+  const clippedIds = new Set(sized.clipped);
   for (const node of sized.layout.nodes) {
+    const hit = hitsById.get(node.id);
+    const shouldPaint = paintedIds.has(node.id);
+    if (shouldPaint !== (hit !== undefined)) {
+      hitBounds.push(`${label} ${node.id} painted=${shouldPaint} but hit=${hit !== undefined}`);
+      continue;
+    }
+    if (!hit) continue;
+    // The painting states which tickets it painted and which were clipped; the hit must
+    // lie inside that ticket's full rectangle and inside the rows the map paints.
     const fullTop = node.y + sized.dy;
     const fullBottom = fullTop + node.h;
-    const top = Math.max(2, fullTop);
-    const bottom = Math.min(mapBottom, fullBottom);
-    const hit = hitsById.get(node.id);
-    if (bottom <= top) {
-      if (hit) hitBounds.push(`${label} ${node.id} has a hit for unpainted rows ${fullTop}..${fullBottom - 1}`);
-      continue;
+    if (hit.x !== node.x + sized.dx || hit.w !== node.w || hit.y < fullTop || hit.y + hit.h > fullBottom) {
+      hitBounds.push(`${label} ${hit.id} hit ${hit.x},${hit.y} ${hit.w}x${hit.h} outside its block`);
     }
-    if (!hit) {
-      hitBounds.push(`${label} ${node.id} has no hit for painted rows ${top}..${bottom - 1}`);
-      continue;
+    const sampleX = Math.max(0, Math.min(probe.width - 1, hit.x));
+    if (!inMap(sized, sampleX, hit.y) || !inMap(sized, sampleX, hit.y + hit.h - 1)) {
+      hitBounds.push(`${label} ${hit.id} hit rows ${hit.y}..${hit.y + hit.h - 1} leave the painted map`);
     }
-    if (hit.y !== top || hit.y + hit.h !== bottom || !(hit.w > 0)) {
-      hitBounds.push(`${label} ${hit.id} hit rows ${hit.y}..${hit.y + hit.h - 1}, want ${top}..${bottom - 1}`);
+    if (clippedIds.has(node.id)) {
+      if (fullTop < 2 && hit.y !== 2) {
+        hitBounds.push(`${label} ${hit.id} top-clipped hit starts at ${hit.y}, limit 2`);
+      }
+      if (fullBottom > 2 + sized.area) {
+        clippedBoxes++;
+        if (hit.y + hit.h !== 2 + sized.area) {
+          clippedHits.push(`${label} ${hit.id} hit ends at ${hit.y + hit.h}, limit ${2 + sized.area}`);
+        }
+      }
+    } else if (hit.y !== fullTop || hit.y + hit.h !== fullBottom) {
+      hitBounds.push(`${label} ${hit.id} unclipped hit rows ${hit.y}..${hit.y + hit.h - 1}, full ${fullTop}..${fullBottom - 1}`);
     }
-    if (fullBottom > mapBottom) {
-      clippedBoxes++;
-      if (hit.y + hit.h !== mapBottom) {
-        clippedHits.push(`${label} ${hit.id} hit rows ${hit.y}..${hit.y + hit.h - 1}, full ${fullTop}..${fullBottom - 1}, limit ${mapBottom}`);
+  }
+  for (const node of sized.layout.nodes) {
+    if (clippedIds.has(node.id) && !paintedIds.has(node.id)) hitBounds.push(`${label} ${node.id} is clipped but not painted`);
+    if (clippedIds.has(node.id)) {
+      const fullTop = node.y + sized.dy;
+      const fullBottom = fullTop + node.h;
+      if (fullTop >= 2 && fullBottom <= 2 + sized.area) {
+        hitBounds.push(`${label} ${node.id} is clipped without leaving the painted map`);
       }
     }
   }
@@ -284,10 +294,7 @@ for (const probe of chromeChecks) {
   }
   // A clipped box keeps a target for whatever part of it is painted on the panel.
   for (const hit of sized.hits) {
-    const node = sized.layout.byId.get(hit.id);
-    if (!node) continue;
-    const fullBottom = node.y + sized.dy + node.h;
-    if (fullBottom <= mapBottom) continue;
+    if (!clippedIds.has(hit.id)) continue;
     let found = false;
     for (let y = hit.y; y < hit.y + hit.h && !found; y++) {
       for (let x = Math.max(0, hit.x); x < Math.min(probe.width, hit.x + hit.w); x++) {

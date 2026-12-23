@@ -21,6 +21,10 @@ those commands through the host `Process` service. Desktop loads these `.ts` fil
 is no separate GUI build. Keep GUI logic in pure modules under `gui/core/` so
 `scripts/verify-gui.ts` can check it without the app.
 
+In the terminal half, `src/controller.ts` owns per-session panel state, the painting cache and
+the key/timer lifecycle; `src/render.ts` clips hit rectangles to the painted map rows and returns
+the painted/clipped facts checks read instead of recomputing the clip.
+
 ## Publishing
 
 The package lives in the private registry `https://npm.bunny-kingsnake.ts.net/`. Pushing `main`

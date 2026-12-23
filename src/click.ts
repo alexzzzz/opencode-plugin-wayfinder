@@ -9,7 +9,7 @@
  * select twice and open nothing.
  */
 
-import { inLegend, ticketAt, type Painting } from "./render.ts";
+import { onChrome, ticketAt, type Painting } from "./render.ts";
 
 /** A press that may still become a click: where it started and what was under it. */
 export interface Press {
@@ -19,7 +19,7 @@ export interface Press {
   id?: string;
   /** True once the pointer travelled far enough to be a pan. */
   moved: boolean;
-  /** True when the press landed on the legend card rather than the map. */
+  /** True when the press landed on chrome (legend, header, warning, footer or clipped row). */
   chrome?: boolean;
 }
 
@@ -47,20 +47,21 @@ export const DOUBLE_CLICK_MS = 450;
 export const DRAG_CELLS = 1;
 
 /**
- * The press a left click at a panel cell starts. A press on the legend card is chrome:
- * it names no ticket, and a release on it is not an empty-map click, so it neither selects
- * nor clears anything and opens nothing.
+ * The press a left click at a panel cell starts. A press on chrome (the legend card, the
+ * header and clear row, the warning row, the footer or a clipped row) names no ticket,
+ * and a release on it is not an empty-map click, so it neither selects nor clears
+ * anything and opens nothing.
  */
 export function pressAt(painting: Painting, x: number, y: number): Press {
-  const chrome = inLegend(painting, x, y);
+  const chrome = onChrome(painting, x, y);
   return { x, y, id: chrome ? undefined : ticketAt(painting, x, y), moved: false, ...(chrome ? { chrome: true } : {}) };
 }
 
 export function resolveClick(press: Press | undefined, last: Click | undefined, now: number): Resolution {
   // A bubbled duplicate of the release that already resolved: keep what it recorded.
   if (!press) return { last };
-  // A press on the legend card is not the map: it keeps the selection, opens nothing and
-  // breaks a pending double click instead of becoming a clear.
+  // A press on chrome is not the map: it keeps the selection, opens nothing and breaks a
+  // pending double click instead of becoming a clear.
   if (press.chrome) return {};
   // A pan is not a click: it moves the map and leaves the selection alone.
   if (press.moved) return {};

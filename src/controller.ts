@@ -22,7 +22,7 @@ import type { MapGraph } from "./map.ts";
 import { step, type Direction } from "./nav.ts";
 import { NO_PAN, type Pan } from "./pan.ts";
 import { nextSnapshot, openPanelSelection, type Snapshot } from "./panel.ts";
-import type { CachedPainting, Painting } from "./render.ts";
+import { paintingFor as paintFor, type CachedPainting, type Painting, type PaintingCache, type ViewOptions } from "./render.ts";
 import { DEFAULT_ZOOM } from "./zoom.ts";
 
 /** The panel rectangle from the last paint, with the painting it painted and its tickets. */
@@ -38,7 +38,10 @@ export interface PanelControllerOptions {
   readonly directory: string;
   /** Loads one repository's map from its directory. */
   readonly load: (directory: string) => Promise<MapGraph>;
-  /** Called when state or selection changed and the host should repaint. */
+  /**
+   * Called when state or selection changed and the host should repaint. The view-only
+   * mutators `setPan`, `setZoom` and `setPainted` do not notify; their caller repaints.
+   */
   readonly onChange?: () => void;
 }
 
@@ -72,8 +75,13 @@ export interface PanelController {
   move(painting: Painting, from: string | undefined, direction: Direction): string | undefined;
   /** The selection refresh falls back to when nobody picked, or the picked one if still present. */
   currentId(): string | undefined;
+  /** The painting for a view, reusing this controller's displayed or prepared one. */
+  painting(view: ViewOptions): Painting;
+  /** Updates the view offset without notifying; the caller repaints. */
   setPan(pan: Pan): void;
+  /** Updates the zoom without notifying; the caller repaints. */
   setZoom(zoom: number): void;
+  /** Records the panel rectangle and painting the host just drew, without notifying. */
   setPainted(painted: PaintedPanel | undefined): void;
 }
 
@@ -86,18 +94,24 @@ export function createPanelController(options: PanelControllerOptions): PanelCon
   let offset: Pan = NO_PAN;
   let zoomLevel = DEFAULT_ZOOM;
   let frame: PaintedPanel | undefined;
+  let paintingCache: PaintingCache = {};
   let inflight: Promise<void> | undefined;
 
   const notify = () => options.onChange?.();
 
-  const clear = () => {
-    generation++;
-    snapshot = {};
+  const resetVisit = () => {
     picked = false;
     choice = undefined;
     offset = NO_PAN;
     zoomLevel = DEFAULT_ZOOM;
     frame = undefined;
+    paintingCache = {};
+  };
+
+  const clear = () => {
+    generation++;
+    snapshot = {};
+    resetVisit();
     // The old promise compares by identity, so it can no longer clear or notify anything.
     inflight = undefined;
   };
@@ -115,6 +129,8 @@ export function createPanelController(options: PanelControllerOptions): PanelCon
       // Suspend before touching locals: the promise is stored in `inflight` before the
       // load can settle synchronously, even when a loader throws without awaiting.
       await Promise.resolve();
+      // An abandoned refresh must not start the loader for a directory the panel left.
+      if (generation !== token || directory !== started) return;
       try {
         const graph = await options.load(started);
         if (generation !== token || directory !== started) return;
@@ -163,11 +179,7 @@ export function createPanelController(options: PanelControllerOptions): PanelCon
     },
 
     open() {
-      picked = false;
-      choice = undefined;
-      offset = NO_PAN;
-      zoomLevel = DEFAULT_ZOOM;
-      frame = undefined;
+      resetVisit();
       notify();
     },
 
@@ -197,6 +209,11 @@ export function createPanelController(options: PanelControllerOptions): PanelCon
       const id = choice;
       if (id && tickets().some((ticket) => ticket.id === id)) return id;
       return [...frontierOf(tickets())][0];
+    },
+
+    painting(view) {
+      paintingCache.displayed = frame;
+      return paintFor(paintingCache, tickets(), view);
     },
 
     setPan(pan) {
@@ -255,6 +272,16 @@ export function createPanelControllers(options: PanelControllersOptions): PanelC
       controllers.delete(panel);
     },
   };
+}
+
+/**
+ * One refresh tick for an open panel: follows the session's current directory first, so a
+ * repository switch while the panel stays mounted resets the controller and loads the new
+ * directory instead of polling the old one.
+ */
+export function refreshPanel(controller: PanelController, directory: string): Promise<void> {
+  controller.setDirectory(directory);
+  return controller.refresh();
 }
 
 /** Keys the map claims from the host while its panel is the live focused panel. */

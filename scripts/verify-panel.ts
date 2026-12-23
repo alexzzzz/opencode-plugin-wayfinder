@@ -12,32 +12,12 @@ import { paintMap, ticketAt, inLegend, pinInPainting } from "../src/render.ts";
 import { zoomAt } from "../src/view.ts";
 import { pressAt, resolveClick } from "../src/click.ts";
 import { nextSnapshot, openPanelSelection } from "../src/panel.ts";
-import type { Ticket, TicketType } from "../src/layout.ts";
+import type { Ticket } from "../src/layout.ts";
 import type { MapGraph } from "../src/map.ts";
-
-const ticket = (id: string, title: string, type: TicketType, blockedBy: string[] = []): Ticket => ({
-  id,
-  title,
-  type,
-  status: "open",
-  blockedBy,
-});
+import { paintingFixture } from "./painting-fixture.ts";
 
 // The same shape as the painting fixture: enough boxes to hide a few behind the legend.
-const graph: Ticket[] = [
-  { id: "gh:100", title: "Map of the new shell", type: "map", status: "open", blockedBy: [] },
-  ticket("gh:101", "Inventory of the current shell", "research"),
-  ticket("gh:102", "Tokens for two themes", "grilling", ["gh:101"]),
-  ticket("gh:103", "One shell for every page", "task", ["gh:101"]),
-  ticket("gh:104", "Discussion of the third screen", "grilling", ["gh:102"]),
-  ticket("gh:105", "Discussion of the fourth screen", "grilling", ["gh:102"]),
-  ticket("gh:106", "Discussion of the fifth screen", "grilling", ["gh:102"]),
-  ticket("gh:107", "Implementation of the third screen", "task", ["gh:103", "gh:104"]),
-  ticket("gh:108", "Implementation of the fourth screen", "task", ["gh:103", "gh:105"]),
-  ticket("gh:109", "Implementation of the fifth screen", "task", ["gh:103", "gh:106"]),
-  ticket("gh:110", "A name long enough that one line cannot hold it anywhere", "task", ["gh:107"]),
-  ticket("gh:111", "Cleanup", "task", ["gh:108", "gh:109"]),
-];
+const graph: Ticket[] = paintingFixture;
 
 let failures = 0;
 const check = (label: string, ok: boolean) => {
@@ -118,9 +98,9 @@ for (let y = card.y; y < card.y + card.height; y++) {
 }
 check(`a wheel notch over the legend neither zooms nor anchors (${wheelLeaks.slice(0, 3).join("; ") || "none"})`, wheelLeaks.length === 0);
 
-// A clipped box that runs past the map limit leaves the warning row as empty map space:
-// pressing there names no ticket and a climb never resolves to a hidden one, while a
-// wheel notch on that chrome row neither pins nor anchors the clipped block.
+// Header, clear row, warning row, footer and a clipped overflow row are chrome like the
+// legend: a press or click there names no ticket, clears nothing, opens nothing, and a
+// wheel notch neither zooms nor anchors a hidden block.
 const clippedView = { width: 80, height: 20, title: "chrome check", selected: "gh:103", zoom: 1 };
 const clippedPainting = paintMap(graph, clippedView);
 const clippedLimit = 2 + clippedPainting.area;
@@ -142,15 +122,46 @@ if (clippedCell) {
   const press = pressAt(clippedPainting, clippedCell.x, clippedCell.y);
   const click = resolveClick(press, undefined, 1000);
   check(
-    `a press on a clipped overflow row names no hidden ticket (got ${press.id ?? "none"})`,
-    press.id === undefined && click.select === undefined && click.open === undefined && (click.clear === true || press.chrome === true),
+    `a press on a clipped overflow row behaves as chrome (got id ${press.id ?? "none"}, chrome ${press.chrome ?? false}, clear ${click.clear ?? false})`,
+    press.id === undefined &&
+      press.chrome === true &&
+      click.select === undefined &&
+      click.open === undefined &&
+      click.clear !== true,
   );
   const nextZoom = paintMap(graph, { ...clippedView, zoom: 1.5 });
   const wheel = zoomAt(clippedPainting, nextZoom, clippedCell);
   check(
-    `a wheel notch on a clipped overflow row does not anchor a hidden ticket (got pan ${wheel.pan.x},${wheel.pan.y})`,
-    wheel.zoom === nextZoom.options.zoom && wheel.pan.x === 0 && wheel.pan.y === 0,
+    `a wheel notch on a clipped overflow row behaves as chrome (got ${wheel.zoom}x pan ${wheel.pan.x},${wheel.pan.y})`,
+    wheel.zoom === clippedPainting.options.zoom &&
+      wheel.pan.x === clippedPainting.options.panX &&
+      wheel.pan.y === clippedPainting.options.panY,
   );
+}
+
+// Every chrome row behaves the same way: header, clear row, warning row and footer.
+{
+  const worn = paintMap(graph, { ...view, error: "gh offline", warnings: ["a source warning"] });
+  const nextZoom = paintMap(graph, { ...view, error: "gh offline", warnings: ["a source warning"], zoom: 1.5 });
+  const chromeCells = [
+    { name: "header", x: 3, y: 0 },
+    { name: "clear row", x: 3, y: 1 },
+    { name: "warning row", x: 2, y: view.height - 2 },
+    { name: "footer", x: 3, y: view.height - 1 },
+  ];
+  const leaks: string[] = [];
+  for (const cell of chromeCells) {
+    const press = pressAt(worn, cell.x, cell.y);
+    const click = resolveClick(press, undefined, 1000);
+    const wheel = zoomAt(worn, nextZoom, cell);
+    if (press.id !== undefined) leaks.push(`${cell.name} names ${press.id}`);
+    if (press.chrome !== true) leaks.push(`${cell.name} is not chrome`);
+    if (click.clear === true || click.select !== undefined || click.open !== undefined) leaks.push(`${cell.name} click acts on the map`);
+    if (wheel.zoom !== worn.options.zoom || wheel.pan.x !== worn.options.panX || wheel.pan.y !== worn.options.panY) {
+      leaks.push(`${cell.name} wheel changes ${wheel.zoom}x ${wheel.pan.x},${wheel.pan.y}`);
+    }
+  }
+  check(`header, clear row, warning row and footer behave as chrome (${leaks.slice(0, 3).join("; ") || "clean"})`, leaks.length === 0);
 }
 
 // The refresh transition: a failure keeps whatever map was loaded last and carries the
