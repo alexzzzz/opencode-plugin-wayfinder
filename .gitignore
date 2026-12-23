@@ -3,3 +3,9 @@ node_modules/
 dist/
 *.log
 .worktrees/
+.publish-registry.json
+.githooks/
+scripts/publish-registry.mjs
+scripts/verify-publish.ts
+scripts/verify-pre-push.ts
+scripts/version-selection.mjs

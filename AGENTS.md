@@ -25,10 +25,6 @@ In the terminal half, `src/controller.ts` owns per-session panel state, the pain
 the key/timer lifecycle; `src/render.ts` clips hit rectangles to the painted map rows and returns
 the painted/clipped facts checks read instead of recomputing the clip.
 
-## Publishing
-
-Pushing `main` publishes: the pre-push hook runs `publish:registry`; when the version is taken it bumps it, commits `chore: release <version>` (also bumping `gui/plugin.toml`) and stops the push, so push again. Then run `opencode plugin update @alexzzzz/opencode-wayfinder-plugin@latest` and `opencode plugin check`; the host loads the published package from the registry, never a local copy. Registry, hook and manual-publish procedure: "Плагины OpenCode" in the global `AGENTS.md`.
-
 ## Agent skills
 
 ### Issue tracker
