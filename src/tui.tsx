@@ -21,11 +21,11 @@ import { DRAG_CELLS, pressAt, resolveClick, type Click, type Press } from "./cli
 import { GESTURE_MS, readScroll, type ScrollDirection, type WheelState } from "./wheel.ts";
 import { palette } from "./palette.ts";
 import {
-  canReuse,
   inLegend,
-  paintMap,
+  paintingFor as paintingFromCache,
   viewOptions,
   type Painting,
+  type PaintingCache,
   type ResolvedView,
   type ViewOptions,
 } from "./render.ts";
@@ -84,6 +84,12 @@ const controllers = createPanelControllers({
   onChange: () => repaint?.(),
 });
 
+/**
+ * Painting caches kept per controller: the displayed frame and a prepared selection
+ * target belong to that session's panel, so one session never reuses another's painting.
+ */
+const paintCaches = new WeakMap<PanelController, PaintingCache>();
+
 function cwd(): string {
   return (context?.location as { directory?: string } | undefined)?.directory ?? process.cwd();
 }
@@ -133,15 +139,20 @@ function mapOptions(controller: PanelController): ResolvedView | undefined {
 
 /**
  * The painting for a view: the panel's own last painting when it still answers for this
- * view, a fresh one otherwise. `canReuse` holds the whole test, including whether the
- * tickets are the ones the painting drew, so a refresh costs one layout pass instead of a
- * picture naming blocks that no longer exist.
+ * view, the target painting prepared by selection compensation when it matches, or a fresh
+ * one otherwise. `canReuse` holds the whole test, including whether the tickets the
+ * painting drew are the same list, so a refresh costs one layout pass instead of a picture
+ * naming blocks that no longer exist.
  */
 function paintingFor(controller: PanelController, options: ViewOptions): Painting {
   const list = controller.tickets();
-  const cached = controller.painted();
-  if (cached && canReuse(cached, list, options)) return cached.painting;
-  return paintMap(list, options);
+  let cache = paintCaches.get(controller);
+  if (!cache) {
+    cache = {};
+    paintCaches.set(controller, cache);
+  }
+  cache.displayed = controller.painted();
+  return paintingFromCache(cache, list, options);
 }
 
 /** The painting a screen point lands on, and the point in that painting's own cells. */
@@ -222,7 +233,10 @@ function closePanel() {
   wheelState = undefined;
   const controller = active;
   active = undefined;
-  if (controller) controllers.close(controller.panel);
+  if (controller) {
+    paintCaches.delete(controller);
+    controllers.close(controller.panel);
+  }
   context?.ui.panel.close();
   repaint?.();
 }
@@ -581,6 +595,7 @@ export default {
                 // left, or cleared, is not a decision about this one, so the controller is
                 // cleared before the refresh seeds the new frontier.
                 controller.open();
+                paintCaches.delete(controller);
                 void controller.refresh();
                 repaint?.();
               },
@@ -599,7 +614,10 @@ export default {
       detachKeys = undefined;
       const controller = active;
       active = undefined;
-      if (controller) controllers.close(controller.panel);
+      if (controller) {
+        paintCaches.delete(controller);
+        controllers.close(controller.panel);
+      }
       context = undefined;
       panelInput = undefined;
     };
