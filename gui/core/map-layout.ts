@@ -47,6 +47,11 @@ export const LABEL_GAP = 2;
 export const LABEL_CHAR_W = 6.2;
 export const LABEL_PAD_X = 3;
 export const LABEL_SEARCH_ROWS = 6;
+/** Spacing between parallel jump-wire lanes and clearance from a card edge, in world points. */
+export const WIRE_LANE_GAP = 5;
+export const WIRE_LANE_MARGIN = 10;
+/** How many parallel lane offsets one candidate row or column may try. */
+const MAX_WIRE_LANES = 18;
 
 export interface BoxRect {
   x: number;
@@ -69,6 +74,13 @@ export interface MapNode {
   lines: string[];
 }
 
+/** One orthogonal run of a routed jump wire, in world points. */
+export interface WireSegment {
+  axis: "horizontal" | "vertical";
+  from: Point;
+  to: Point;
+}
+
 export interface MapEdge {
   key: string;
   from: string;
@@ -81,6 +93,8 @@ export interface MapEdge {
   points: Point[];
   start: Point;
   end: Point;
+  /** Horizontal runs and vertical risers of a jump wire, in route order; empty for curves. */
+  segments: WireSegment[];
   /** Placed top-left of the label box in world space. */
   labelAt: Point;
   /** True when a free label row was found; false when the label was dropped. */
@@ -175,18 +189,63 @@ function cleanPoints(points: Point[]): Point[] {
   return out;
 }
 
+/** The horizontal runs and vertical risers a cleaned orthogonal polyline traces. */
+export function wireSegments(points: readonly Point[]): WireSegment[] {
+  const segments: WireSegment[] = [];
+  for (let index = 0; index + 1 < points.length; index++) {
+    const from = points[index]!;
+    const to = points[index + 1]!;
+    const dx = Math.abs(to.x - from.x);
+    const dy = Math.abs(to.y - from.y);
+    if (dx < 0.01 && dy < 0.01) continue;
+    if (dy < 0.01) segments.push({ axis: "horizontal", from, to });
+    else if (dx < 0.01) segments.push({ axis: "vertical", from, to });
+  }
+  return segments;
+}
+
+const EPSILON = 0.01;
+
+/** True when two same-axis wire segments share more than a single point. */
+function segmentsConflict(a: WireSegment, b: WireSegment): boolean {
+  if (a.axis !== b.axis) return false;
+  if (a.axis === "horizontal") {
+    if (Math.abs(a.from.y - b.from.y) > EPSILON) return false;
+    const aMin = Math.min(a.from.x, a.to.x);
+    const aMax = Math.max(a.from.x, a.to.x);
+    const bMin = Math.min(b.from.x, b.to.x);
+    const bMax = Math.max(b.from.x, b.to.x);
+    return Math.min(aMax, bMax) - Math.max(aMin, bMin) > EPSILON;
+  }
+  if (Math.abs(a.from.x - b.from.x) > EPSILON) return false;
+  const aMin = Math.min(a.from.y, a.to.y);
+  const aMax = Math.max(a.from.y, a.to.y);
+  const bMin = Math.min(b.from.y, b.to.y);
+  const bMax = Math.max(b.from.y, b.to.y);
+  return Math.min(aMax, bMax) - Math.max(aMin, bMin) > EPSILON;
+}
+
+function routeConflicts(route: readonly WireSegment[], occupied: readonly WireSegment[]): boolean {
+  for (const segment of route) {
+    for (const other of occupied) {
+      if (segmentsConflict(segment, other)) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * The corridor row for a wire that skips columns: the nearest horizontal line to the
- * mean of its two ports that crosses no card of any intermediate column, with a clear
- * margin above and below. When a dense column leaves no such row, the wire takes the
- * free channel just above the whole map.
+ * Candidate corridor rows for a wire that skips columns: the card-free horizontal lines
+ * nearest the mean of its two ports first, with parallel lane offsets added around each
+ * so several jumps can share the same corridor area without drawing one trunk. A dense
+ * column with no free row falls back to lanes around the channel above the map.
  */
-function corridorRow(
+function corridorRows(
   candidates: readonly Point[],
   layers: ReadonlyArray<ReadonlyArray<{ y: number; h: number }>>,
   intermediate: readonly number[],
   topChannel: number,
-): number {
+): number[] {
   const blocked = (y: number) =>
     intermediate.some((layer) =>
       layers[layer]!.some((card) => y > card.y - 8 && y < card.y + card.h + 8),
@@ -201,11 +260,94 @@ function corridorRow(
       options.add(card.y + card.h + 8 + ROW_GAP / 2);
     }
   }
-  const sorted = [...options].sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle) || a - b);
-  for (const y of sorted) {
-    if (!blocked(y)) return y;
+  const baseRows = [...options]
+    .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle) || a - b)
+    .filter((y) => !blocked(y));
+  const bases = baseRows.length ? baseRows : [topChannel];
+  const rows = new Set<number>();
+  for (const base of bases) {
+    if (!blocked(base)) rows.add(base);
+    for (let lane = 1; lane <= MAX_WIRE_LANES; lane++) {
+      for (const offset of [-lane, lane]) {
+        const y = base + offset * WIRE_LANE_GAP;
+        if (!blocked(y)) rows.add(y);
+      }
+    }
   }
-  return topChannel;
+  return [...rows].sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle) || a - b);
+}
+
+/** Riser columns in one gap, nearest the preferred column first. */
+function riserColumns(preferred: number, gapStart: number, gapEnd: number): number[] {
+  const low = gapStart + WIRE_LANE_MARGIN;
+  const high = gapEnd - WIRE_LANE_MARGIN;
+  const columns: number[] = [];
+  const seen = new Set<number>();
+  const add = (x: number) => {
+    if (x < low || x > high || seen.has(x)) return;
+    seen.add(x);
+    columns.push(x);
+  };
+  add(preferred);
+  for (let lane = 1; lane <= MAX_WIRE_LANES; lane++) {
+    add(preferred + lane * WIRE_LANE_GAP);
+    add(preferred - lane * WIRE_LANE_GAP);
+  }
+  return columns;
+}
+
+interface JumpRoute {
+  points: Point[];
+  segments: WireSegment[];
+}
+
+/**
+ * Routes one jump wire through a card-free corridor row and riser lanes that overlap no
+ * earlier jump wire. Crossings stay allowed: only collinear runs are rejected.
+ */
+function routeJump(
+  start: Point,
+  end: Point,
+  fromLayer: number,
+  toLayer: number,
+  layers: ReadonlyArray<ReadonlyArray<{ y: number; h: number }>>,
+  occupied: readonly WireSegment[],
+  topChannel: number,
+): JumpRoute {
+  const intermediate: number[] = [];
+  for (let layer = fromLayer + 1; layer < toLayer; layer++) intermediate.push(layer);
+  const corridors = corridorRows([start, end], layers, intermediate, topChannel);
+  const axChoices = riserColumns(start.x + Math.round(COL_GAP * 0.34), start.x, start.x + COL_GAP);
+  const bxChoices = riserColumns(end.x - Math.round(COL_GAP * 0.34), end.x - COL_GAP, end.x);
+  const build = (ax: number, bx: number, corridor: number): JumpRoute => {
+    const points = cleanPoints([
+      start,
+      { x: ax, y: start.y },
+      { x: ax, y: corridor },
+      { x: bx, y: corridor },
+      { x: bx, y: end.y },
+      end,
+    ]);
+    return { points, segments: wireSegments(points) };
+  };
+
+  for (const corridor of corridors) {
+    const viableAx = axChoices.filter(
+      (ax) => !routeConflicts(wireSegments(cleanPoints([start, { x: ax, y: start.y }, { x: ax, y: corridor }])), occupied),
+    );
+    if (!viableAx.length) continue;
+    const viableBx = bxChoices.filter(
+      (bx) => !routeConflicts(wireSegments(cleanPoints([{ x: bx, y: corridor }, { x: bx, y: end.y }, end])), occupied),
+    );
+    if (!viableBx.length) continue;
+    for (const ax of viableAx) {
+      for (const bx of viableBx) {
+        const route = build(ax, bx, corridor);
+        if (!routeConflicts(route.segments, occupied)) return route;
+      }
+    }
+  }
+  return build(axChoices[0]!, bxChoices[0]!, corridors[0]!);
 }
 
 /**
@@ -315,6 +457,7 @@ export function layoutMap(graph: MapGraph): MapLayout {
 
   const topChannel = -BOUNDS_PAD - 10;
   const edges: MapEdge[] = [];
+  const jumpSegments: WireSegment[] = [];
   for (const { from, to } of pending) {
     const fromY = portY.get(`${from.id}|${to.id}`) ?? from.y + from.h / 2;
     const toY = portY.get(`${to.id}|${from.id}`) ?? to.y + to.h / 2;
@@ -341,24 +484,14 @@ export function layoutMap(graph: MapGraph): MapLayout {
         points,
         start,
         end,
+        segments: [],
         labelAt,
         labelVisible: false,
       });
       continue;
     }
-    const ax = start.x + Math.round(COL_GAP * 0.34);
-    const bx = end.x - Math.round(COL_GAP * 0.34);
-    const intermediate: number[] = [];
-    for (let layer = from.layer + 1; layer < to.layer; layer++) intermediate.push(layer);
-    const corridor = corridorRow([start, end], layers, intermediate, topChannel);
-    const points = cleanPoints([
-      start,
-      { x: ax, y: start.y },
-      { x: ax, y: corridor },
-      { x: bx, y: corridor },
-      { x: bx, y: end.y },
-      end,
-    ]);
+    const route = routeJump(start, end, from.layer, to.layer, layers, jumpSegments, topChannel);
+    jumpSegments.push(...route.segments);
     const labelAt = { x: start.x + 8, y: start.y - 9 };
     edges.push({
       key,
@@ -367,9 +500,10 @@ export function layoutMap(graph: MapGraph): MapLayout {
       fromLayer: from.layer,
       toLayer: to.layer,
       jump: true,
-      points,
+      points: route.points,
       start,
       end,
+      segments: route.segments,
       labelAt,
       labelVisible: false,
     });

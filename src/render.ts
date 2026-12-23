@@ -453,11 +453,21 @@ export function inLegend(painting: Painting, x: number, y: number): boolean {
 }
 
 /**
- * The ticket pin under a panel cell, or none. A pointer on the legend card is on chrome,
- * not on a hidden ticket, so it resolves to no target.
+ * Whether a panel cell is inside the rows the map paints. The header row, the clear
+ * row under it, the warning row, the footer and the clipped overflow past the map limit
+ * are chrome: no ticket rectangle or wheel pin lives there.
+ */
+export function inMap(painting: Painting, x: number, y: number): boolean {
+  return x >= 0 && x < painting.options.width && y >= 2 && y < 2 + painting.area;
+}
+
+/**
+ * The ticket pin under a panel cell, or none. A pointer on the legend card or outside
+ * the painted map rows is on chrome, not on a hidden ticket, so it resolves to no target.
  */
 export function pinInPainting(painting: Painting, x: number, y: number): Pin | undefined {
   if (inLegend(painting, x, y)) return undefined;
+  if (!inMap(painting, x, y)) return undefined;
   return pinAt(painting.hits, x, y);
 }
 
@@ -498,13 +508,22 @@ export function paintMap(tickets: Ticket[], options: ViewOptions): Painting {
   const map = scene(tickets, view);
   const frontier = frontierOf(tickets);
   const byId = new Map(tickets.map((t) => [t.id, t]));
-  const hits: Target[] = map.layout.nodes.map((node) => ({
-    id: node.id,
-    x: node.x + map.dx,
-    y: node.y + map.dy,
-    w: node.w,
-    h: node.h,
-  }));
+  const mapBottom = 2 + map.area;
+  const hits: Target[] = [];
+  for (const node of map.layout.nodes) {
+    // Clip each hit rectangle to the painted map rows: the header, clear row, warning
+    // and footer are chrome, and rows past the map limit were never painted.
+    const top = Math.max(node.y + map.dy, 2);
+    const bottom = Math.min(node.y + map.dy + node.h, mapBottom);
+    if (bottom <= top) continue;
+    hits.push({
+      id: node.id,
+      x: node.x + map.dx,
+      y: top,
+      w: node.w,
+      h: bottom - top,
+    });
+  }
 
   // The map owns the rows above the legend card; nothing the map draws may reach into
   // them, so a ticket that runs past the area is cut by the panel edge like a wide map
